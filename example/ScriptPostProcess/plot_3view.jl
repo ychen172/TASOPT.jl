@@ -40,6 +40,34 @@ function plot_three_view(ac; save_dir::String, basename::String)
     return nothing
 end
 
+# Fixed projected (u,v) screen limits [m] for the iso view, shared by every model so they all draw at the
+# same scale. Square box (square figure + aspect_ratio=:equal); sized to cover the larger of the two 230-seat
+# models (Eth u: -0.09..37.37, v: -1.45..28.84). Widen if a larger aircraft is added, or it gets clipped.
+const ISO_U_LIM = (-1.5, 38.5)
+const ISO_V_LIM = (-6.0, 34.0)
+
+"""
+    plot_iso_view_same_scale(ac; save_dir, basename)
+
+Build and save a single part-colored iso (45°az, 45°el) wireframe of aircraft `ac` with fixed
+`ISO_U_LIM`/`ISO_V_LIM` limits, so every model is drawn at the same scale for side-by-side size
+comparison. Axes, ticks, grid and title are removed (presentation figure). Saved as
+"<basename>_IsoSameScale.png" inside `save_dir`.
+"""
+function plot_iso_view_same_scale(ac; save_dir::String, basename::String)
+    components = aircraft_frame(ac; upswept_tailcone=true, nose_droop_frac=0.2)
+
+    p_iso   = plot_view_by_part(components; xlabel="", ylabel="", title="", azimuth_deg=45.0, elevation_deg=30.0)
+    xlims!(p_iso, ISO_U_LIM)
+    ylims!(p_iso, ISO_V_LIM)
+    p = plot(p_iso, size=(1600, 1600), axis=false, ticks=false, grid=false, framestyle=:none)
+    path = joinpath(save_dir, "$(basename)_IsoSameScale.png")
+    savefig(p, path)
+    println("Saved same-scale iso plot to $path")
+
+    return nothing
+end
+
 #### Aircraft models to process: each a .jld2 saved via quicksave_aircraft, loaded AS-IS (no
 #### size_aircraft! call -- these are already-sized saved models). `basename` sets the output
 #### filename prefix for that model's two plots. Extend this list (or load+size a fresh aircraft
@@ -54,4 +82,5 @@ MODELS = [
 for model in MODELS
     ac = quickload_aircraft(model.file)
     plot_three_view(ac; save_dir=save_dir, basename=model.basename)
+    plot_iso_view_same_scale(ac; save_dir=save_dir, basename=model.basename)
 end
