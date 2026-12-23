@@ -67,7 +67,7 @@ for (i, ran_i) in enumerate(ranges_common)
 end
 
 #### Plot (fonts as in PFEI_R1S.jl; crimson = "Fuel Energy Density" colour in R1_Size_dPFEI_Composition.png)
-p = plot(ranges_common, 100 .* dWfuel_swap, label="Extra Fuel Weight / Jet Take-off Weight (Fuel Swap)",
+p = plot(ranges_common, 100 .* dWfuel_swap, label="Extra Fuel Weight / Jet Fuel Takeoff Weight (Fuel Swap)",
          color=colorant"#0072B2", lw=4, marker=:circle, markersize=12, markerstrokewidth=0,
          xlabel="Design/R1 Range [nmi]", ylabel="[%]", legend=:topleft, ylims=(0, 1.3*100*maximum(dWfuel_swap)),
          dpi=800, size=(1400, 900), guidefontsize=24, tickfontsize=18, legendfontsize=18,
