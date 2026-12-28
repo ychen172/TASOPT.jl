@@ -15,7 +15,7 @@ using .Breguet: Bre_off_des
 #### Setup IO
 # Input case names - Retrofit
 model_dir  = joinpath(__TASOPTroot__,"../example/ModelSaved")
-save_dir   = joinpath(__TASOPTroot__,"../example/OutputAndPlots")
+save_dir   = joinpath(__TASOPTroot__,"../example/OutputAndPlots/OverallPFEI")
 jet_key    = "Opti_Jet_NoACT_V4_4_R1Sz_EtasEng_"
 eth_key    = "Opti_Eth_NoACT_V4_3_R1Sz_EtasEng_"
 jet_Nam    = "Jet Fuel"
@@ -28,6 +28,12 @@ range_ref  = 2000 #nmi, the reference range where reference airframe performance
 
 #### Create save directory if not exist
 mkpath(save_dir)
+
+#### True (liquid) fuel lower heating value from TASOPT's species thermochemistry: gas-phase LHV from
+#### fuelLHV(ifuel) minus the fuel's enthalpy of vaporization (same fuel enthalpy the burner uses in gas_burn).
+#### NOT pare[iehfuel]: that is tfsize!/tfoper!'s back-calculated "effective" value (averaged cp over
+#### stations 3-4, "just for info"), which runs ~4-5% low and is ~1.4% more biased for Ethanol than Jet.
+LHV_true(ac) = TASOPT.engine.fuelLHV(ac.options.ifuel) - ac.pare[iehvapcombustor, ipcruise1, 1] #[J/kg]
 
 #### Helper: discover available design ranges for a given case key (glob + regex on saved .jld2 files,
 #### matching "<key><range>.jld2" only, excluding "..._optimization_history.jld2")
@@ -80,14 +86,14 @@ ac_ref = ref_fuel == :jet ? ac_jet_ref : ac_eth_ref
 
 LD_ref        = ac_ref.para[iaCL, ipcruise1, 1] / ac_ref.para[iaCD, ipcruise1, 1]
 eta_ref       = (1.0/(ac_ref.pare[ieTSFC, ipcruise1, 1]/gee)) *
-                ((cos(ac_ref.para[iagamV, ipcruise1, 1])*ac_ref.pare[ieu0, ipcruise1, 1])/ac_ref.pare[iehfuel, ipcruise1, 1])
+                ((cos(ac_ref.para[iagamV, ipcruise1, 1])*ac_ref.pare[ieu0, ipcruise1, 1])/LHV_true(ac_ref))
 wEmp_ref      = ac_ref.parm[imWTO,1] - ac_ref.parm[imWfuel,1] - ac_ref.parm[imWpay,1]
 frac_rese_ref = ac_ref.parg[igfreserve]
 
 #### Collect fuel information for Breguet range prediction (LHV and density are the only things
 #### that differ between the two Bre_off_des calls below - everything else above is held constant)
-LHV_jet     = ac_jet_ref.pare[iehfuel, ipcruise1, 1]
-LHV_eth     = ac_eth_ref.pare[iehfuel, ipcruise1, 1]
+LHV_jet     = LHV_true(ac_jet_ref)
+LHV_eth     = LHV_true(ac_eth_ref)
 rhofuel_jet = ac_jet_ref.parg[igrhofuel]
 rhofuel_eth = ac_eth_ref.parg[igrhofuel]
 
@@ -128,12 +134,12 @@ savefig(p1, joinpath(save_dir, "$(save_prefi)_PFEI.png"))
 #### PFEI difference comparison: actual (optimized) penalty vs the pure-fuel-chemistry-only
 #### Breguet-based penalty, to show how much of Ethanol's PFEI penalty is pure chemistry vs the
 #### optimizer's compensating airframe redesign (the rest of this conversation's main finding)
-p2 = plot(ranges_common, PFEIEthPenalty_Opt, label="TASOPT Optimized Design", color=BASE_COLORS[1], lw=2.5, marker=:circle, markersize=3,
-          xlabel="Design/R1 Range [nmi]", ylabel="Ethanol Flight PFEI Penalty [%]", dpi=800,
-          legend=:topleft, size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18,
-          left_margin=16Plots.mm, bottom_margin=12Plots.mm)
-plot!(p2, ranges_common, PFEIEthPenalty_Breguet, label="Breguet Range Analysis with Fixed Parameters", color=BASE_COLORS[2], lw=2.5, marker=:circle, markersize=3)
-savefig(p2, joinpath(save_dir, "$(save_prefi)_EthPFEIPenalty.png"))
+# p2 = plot(ranges_common, PFEIEthPenalty_Opt, label="TASOPT Optimized Design", color=BASE_COLORS[1], lw=2.5, marker=:circle, markersize=3,
+#           xlabel="Design/R1 Range [nmi]", ylabel="Ethanol Flight PFEI Penalty [%]", dpi=800,
+#           legend=:topleft, size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18,
+#           left_margin=16Plots.mm, bottom_margin=12Plots.mm)
+# plot!(p2, ranges_common, PFEIEthPenalty_Breguet, label="Breguet Range Analysis with Fixed Parameters", color=BASE_COLORS[2], lw=2.5, marker=:circle, markersize=3)
+# savefig(p2, joinpath(save_dir, "$(save_prefi)_EthPFEIPenalty.png"))
 
 #### Isolate each of 4 effects (fuel energy density, engine efficiency, LD ratio, empty weight) INDEPENDENTLY
 # from the SAME Jet baseline by individually perturbing each effect.
@@ -151,13 +157,13 @@ for (i, ran_i) in enumerate(ranges_common)
     LD_jet_i   = ac_jet_i.para[iaCL, ipcruise1, 1] / ac_jet_i.para[iaCD, ipcruise1, 1]
     LD_eth_i   = ac_eth_i.para[iaCL, ipcruise1, 1] / ac_eth_i.para[iaCD, ipcruise1, 1]
     eta_jet_i  = (1.0/(ac_jet_i.pare[ieTSFC, ipcruise1, 1]/gee)) *
-                 ((cos(ac_jet_i.para[iagamV, ipcruise1, 1])*ac_jet_i.pare[ieu0, ipcruise1, 1])/ac_jet_i.pare[iehfuel, ipcruise1, 1])
+                 ((cos(ac_jet_i.para[iagamV, ipcruise1, 1])*ac_jet_i.pare[ieu0, ipcruise1, 1])/LHV_true(ac_jet_i))
     eta_eth_i  = (1.0/(ac_eth_i.pare[ieTSFC, ipcruise1, 1]/gee)) *
-                 ((cos(ac_eth_i.para[iagamV, ipcruise1, 1])*ac_eth_i.pare[ieu0, ipcruise1, 1])/ac_eth_i.pare[iehfuel, ipcruise1, 1])
+                 ((cos(ac_eth_i.para[iagamV, ipcruise1, 1])*ac_eth_i.pare[ieu0, ipcruise1, 1])/LHV_true(ac_eth_i))
     wEmp_jet_i = ac_jet_i.parm[imWTO,1] - ac_jet_i.parm[imWfuel,1] - ac_jet_i.parm[imWpay,1]
     wEmp_eth_i = ac_eth_i.parm[imWTO,1] - ac_eth_i.parm[imWfuel,1] - ac_eth_i.parm[imWpay,1]
-    LHV_jet_i     = ac_jet_i.pare[iehfuel, ipcruise1, 1]
-    LHV_eth_i     = ac_eth_i.pare[iehfuel, ipcruise1, 1]
+    LHV_jet_i     = LHV_true(ac_jet_i)
+    LHV_eth_i     = LHV_true(ac_eth_i)
     rhofuel_jet_i = ac_jet_i.parg[igrhofuel]
     rhofuel_eth_i = ac_eth_i.parg[igrhofuel]
     # Load constant parameters (unperturbed)
@@ -197,6 +203,7 @@ const WATERFALL_COLORS = [:crimson, :royalblue, :seagreen, :purple]
 waterfall_labels     = ["Fuel Energy Density", "Engine Efficiency", "Aircraft L/D Ratio", "Aircraft Empty Weight"]
 waterfall_components = [per_dPFEI_fuel       , per_dPFEI_eta      , per_dPFEI_LD        , per_dPFEI_wEmp         ]
 nk = length(waterfall_components)
+const PENALTY_STACK_ORDER = [1, 3, 4, 2] #Penalty-bar stacking order (bottom->top): Fuel, L/D, Empty Weight, Engine Efficiency
 nran = length(ranges_common)
 
 #### Bar geometry: two bars (penalty, benefit) side by side per range point.
@@ -224,7 +231,7 @@ for i in 1:nran
     xL = x - bar_w/2 - bar_gap/2 #Penalty bar (left)
     xR = x + bar_w/2 + bar_gap/2 #Benefit bar (right)
     vals = [comp[i] for comp in waterfall_components]
-    penalty_idx = findall(>=(0.0), vals)
+    penalty_idx = [k for k in PENALTY_STACK_ORDER if vals[k] >= 0.0] #Engine Efficiency stacks last (on top) when it is a penalty
     benefit_idx = findall(<(0.0), vals)
 
     cum = 0.0
