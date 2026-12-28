@@ -79,6 +79,7 @@ push!(mis_opt, Requirement(:(pare[ieepolht, :, 1]), 0.897)) #HPT Poly Eff
 push!(mis_opt, Requirement(:(pare[ieepollt, :, 1]), 0.916)) #LPT Poly Eff
 push!(mis_opt, Requirement(:(pare[ieetab, :, 1]), 0.986)) #Combustion Eff
 push!(mis_opt, Requirement(:(parg[igTmetal]), 1493.0)) #Maximum metal temperature
+push!(mis_opt, Requirement(:(pare[ieTt4, ipstatic:iptakeoff, 1]), 1833.0)) #[K] Takeoff Tt4 (static, rotate, takeoff), sets the cooling-sizing point at rotate. Fixed, not optimized
 mat_1_5 = TASOPT.materials.StructuralAlloy("Al-2024-T4"; max_avg_stress=1.1, safety_factor=1.5)
 mat_3_0 = TASOPT.materials.StructuralAlloy("Al-2024-T4"; max_avg_stress=1.1, safety_factor=3.0)
 mat_2_0 = TASOPT.materials.StructuralAlloy("Al-2024-T4"; max_avg_stress=1.1, safety_factor=2.0)
@@ -107,10 +108,10 @@ push!(bound_glob, Parameter(:(wing.layout.sweep), 30.0, 60.0, 0.0, 5.0)) # [deg]
 push!(bound_glob, Parameter(:(wing.layout.AR), 10.0, 20.0, 5.0, 1.5)) # Wing aspect ratio
 push!(bound_glob, Parameter(:(wing.inboard.cross_section.thickness_to_chord), 0.2, 0.6, 0.04, 0.05)) # Wing inner thickness to chord
 push!(bound_glob, Parameter(:(wing.outboard.cross_section.thickness_to_chord), 0.2, 0.6, 0.04, 0.05))
-push!(bound_glob, Parameter(:(wing.inboard.λ), 0.7, 1.0, 0.1, 0.1)) # Wing inner taper ratio
-push!(bound_glob, Parameter(:(wing.outboard.λ), 0.3, 1.0, 0.1, 0.1))
+push!(bound_glob, Parameter(:(wing.inboard.λ), 0.7, 0.7, 0.1, 0.1)) # Wing inner taper ratio, capped at 0.7 (TASOPT default) as a stand-in for the Yehudi TASOPT does not model (gear, flaps)
+push!(bound_glob, Parameter(:(wing.outboard.λ), 0.3, 1.0, 0.25, 0.1)) # Wing outer taper ratio ct/co, floored at 0.25 (TASOPT default) as a stand-in for tip stall/roll control TASOPT does not model
 push!(bound_glob, Parameter(:(para[iarcls, ipclimb2:ipdescent4, 1]), 1.0, 2.0, 0.4, 0.15)) # Wing cl ratio span break to root at cruise
-push!(bound_glob, Parameter(:(para[iarclt, ipclimb2:ipdescent4, 1]), 1.0, 2.0, 0.4, 0.15)) # Wing cl ratio of tip to root at cruise
+push!(bound_glob, Parameter(:(para[iarclt, ipclimb2:ipdescent4, 1]), 0.9, 0.9, 0.4, 0.15)) # Wing cl ratio of tip to root at cruise, capped at 0.9 (TASOPT clean default) since TASOPT has no local tip-stall check
 push!(bound_glob, Parameter(:(para[iaCL, ipclimb2:ipdescent4, 1]), 0.6, 1.00, 0.3, 0.07)) # Wing CL at cruise
 push!(bound_glob, Parameter(:(para[iaalt, ipcruise1, 1]), 10000.0, 20000.0, 4000.0, 1600.0)) # [m] Cruise altitude
 push!(bound_glob, Parameter(:(pare[iepif, ipclimb2:ipdescent4, 1]), 2.0, 4.0, 1.25, 0.2)) # Fan PR at cruise
