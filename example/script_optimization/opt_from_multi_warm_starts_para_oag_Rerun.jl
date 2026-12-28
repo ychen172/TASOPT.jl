@@ -98,6 +98,7 @@ push!(mis_opt, Requirement(:(pare[ieepolht, :, 1]), 0.897)) #HPT Poly Eff
 push!(mis_opt, Requirement(:(pare[ieepollt, :, 1]), 0.916)) #LPT Poly Eff
 push!(mis_opt, Requirement(:(pare[ieetab, :, 1]), 0.986)) #Combustion Eff
 push!(mis_opt, Requirement(:(parg[igTmetal]), 1493.0)) #Maximum metal temperature
+push!(mis_opt, Requirement(:(pare[ieTt4, ipstatic:iptakeoff, 1]), 1833.0)) #[K] Takeoff Tt4 (static, rotate, takeoff), sets the cooling-sizing point at rotate. Fixed, not optimized
 mat_1_5 = TASOPT.materials.StructuralAlloy("Al-2024-T4"; max_avg_stress=1.1, safety_factor=1.5)
 mat_3_0 = TASOPT.materials.StructuralAlloy("Al-2024-T4"; max_avg_stress=1.1, safety_factor=3.0)
 mat_2_0 = TASOPT.materials.StructuralAlloy("Al-2024-T4"; max_avg_stress=1.1, safety_factor=2.0)
