@@ -12,7 +12,7 @@ using Glob
 #### Setup IO
 # Input case names - Retrofit
 model_dir  = joinpath(__TASOPTroot__,"../example/ModelSaved")
-save_dir   = joinpath(__TASOPTroot__,"../example/OutputAndPlots")
+save_dir   = joinpath(__TASOPTroot__,"../example/OutputAndPlots/EmptyWeights") #All plots from this script go here
 case_keys  = ["Opti_Jet_NoACT_V4_4_R1Sz_EtasEng_","Opti_Eth_NoACT_V4_3_R1Sz_EtasEng_"]
 case_Nams  = ["Jet Fuel"                         ,"Ethanol"                          ]
 save_prefi = "R1_Size_Fli_Weights"
@@ -31,12 +31,19 @@ Weng_per_case    = [Float64[] for _ in case_keys]
 Wothers_per_case = [Float64[] for _ in case_keys]
 WhydLG_per_case  = [Float64[] for _ in case_keys] #Hydraulic + Nose Gear + Main Gear combined
 Wtails_per_case  = [Float64[] for _ in case_keys] #Htail + Vtail combined
+Wlg_per_case     = [Float64[] for _ in case_keys] #Nose Gear + Main Gear combined
+Whyd_per_case    = [Float64[] for _ in case_keys] #Hydraulics (HPE systems) alone
+WfuseVt_per_case = [Float64[] for _ in case_keys] #Fuselage parts sized by vertical-tail load: tail cone (torsion) + vertical-axis bending material
 Minn_per_case    = [Float64[] for _ in case_keys] #Wing inboard root bending moment [kN*m]
 WingS_per_case   = [Float64[] for _ in case_keys] #Wing planform area [m^2]
 RootChord_per_case = [Float64[] for _ in case_keys] #Wing root chord [m]
 WTO_per_case     = [Float64[] for _ in case_keys] #Takeoff weight [metric ton]
 thrust_TO_per_case = [Float64[] for _ in case_keys] #Takeoff (rotate) thrust [kN]
 dfan_per_case    = [Float64[] for _ in case_keys] #Fan diameter [m]
+mtot_per_case    = [Float64[] for _ in case_keys] #Corrected total (core x (1+BPR)) mass flow at the engine design point (start of cruise) [kg/s]
+Wcr1_per_case    = [Float64[] for _ in case_keys] #Start-of-cruise weight [metric ton]
+thrust_cr1_per_case = [Float64[] for _ in case_keys] #Start-of-cruise thrust (engine design point) [kN]
+WingLift_per_case = [Float64[] for _ in case_keys] #Wing structural design lift N*W_cruise1 - Lhtail [kN]
 
 #### Loop through each case to extract weights over ranges
 for (j, key_j) in enumerate(case_keys)
@@ -93,12 +100,25 @@ for (j, key_j) in enumerate(case_keys)
         push!(Wothers_per_case[j], Wothers/TASOPT.gee/1000.0)
         push!(WhydLG_per_case[j], WhydLG/TASOPT.gee/1000.0)
         push!(Wtails_per_case[j], Wtails/TASOPT.gee/1000.0)
+        push!(Wlg_per_case[j], (Wlgnose + Wlgmain)/TASOPT.gee/1000.0)
+        push!(Whyd_per_case[j], Whpesys/TASOPT.gee/1000.0)
+        push!(WfuseVt_per_case[j], (ac.fuselage.cone.weight.W + ac.fuselage.bendingmaterial_v.weight.W)/TASOPT.gee/1000.0)
+        # Landing gear + tails + hydraulics must cover all of Others (Wftank/Wtesys are expected to be 0 here)
+        (Wftank + Wtesys) > 1e-6*Wothers && @warn "$(key_j)*$(ran_i): Wftank+Wtesys nonzero, missing from 6-stack empty weight breakdown"
         push!(Minn_per_case[j], Minn/1000.0)
         push!(WingS_per_case[j], WingS)
         push!(RootChord_per_case[j], RootChord)
         push!(WTO_per_case[j], WTO/TASOPT.gee/1000.0)
         push!(thrust_TO_per_case[j], ac.pare[ieFe, iprotate, 1]/1000.0) #[kN]
         push!(dfan_per_case[j], ac.parg[igdfan]) #[m]
+        push!(mtot_per_case[j], ac.pared[iemblcD, ipcruise1]*(1.0 + ac.pared[ieBPR, ipcruise1])) #[kg/s]; tfweight.jl's weight ~ a(BPR)*mcore^b, effectively ~ total flow
+        push!(Wcr1_per_case[j], ac.parg[igWMTO]*ac.para[iafracW, ipcruise1, 1]/TASOPT.gee/1000.0) #fracW is W/WMTO
+        push!(thrust_cr1_per_case[j], ac.pare[ieFe, ipcruise1, 1]/1000.0) #[kN]
+
+        # Wing structural design lift as in size_aircraft.jl wing sizing: N*W - Lhtail (cabin buoyancy neglected, <1%)
+        Nlift = ac.parg[igNlift]
+        Lht   = ac.parg[igWMTO] * ac.htail.CL_CLmax * ac.htail.layout.S / WingS #negative = tail download
+        push!(WingLift_per_case[j], (Nlift*ac.parg[igWMTO]*ac.para[iafracW, ipcruise1, 1] - Lht)/1000.0)
     end
 
 end
@@ -124,7 +144,7 @@ const DFAN_CLIP_RANGE = 2700.0 #nmi; Ethanol's fan diameter first reaches 2.0m h
 #### Builds one stacked groupedbar call per side (Jet, Ethanol) using the full component matrix at once,
 #### so StatsPlots handles the stacking math itself (proven reliable, unlike manual bottom-tracking).
 function plot_stacked_comparison_bar(ranges::Vector{Float64}, jet_components, eth_components, comp_labels, colors,
-                                      ylabel_str, title_str, save_path; bar_width=85.0, gap=10.0)
+                                      ylabel_str, title_str, save_path; bar_width=85.0, gap=10.0, xticks=:auto)
     x_jet = ranges .- (bar_width/2 + gap/2)
     x_eth = ranges .+ (bar_width/2 + gap/2)
     # groupedbar(...; bar_position=:stack) stacks the FIRST column on top and the LAST column at the
@@ -145,18 +165,18 @@ function plot_stacked_comparison_bar(ranges::Vector{Float64}, jet_components, et
     # real color+hatch swatch matching its stacked segment.
     p = groupedbar(x_jet, mat_jet, bar_position=:stack, bar_width=bar_width, color=colors_row, linecolor=:black,
                     label="", xlabel="Design/R1 Range [nmi]", ylabel=ylabel_str, dpi=800,
-                    legend=:topleft, legend_column=2, ylims=(0.0, 1.45*ymax), size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18, left_margin=16Plots.mm, bottom_margin=12Plots.mm)
+                    legend=:topleft, legend_column=2, xticks=xticks, ylims=(0.0, 1.45*ymax), size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18, left_margin=16Plots.mm, bottom_margin=12Plots.mm)
     groupedbar!(p, x_eth, mat_eth, bar_position=:stack, bar_width=bar_width, color=colors_row, linecolor=:black,
                 fillstyle=styles_row, label="")
 
     for i in 1:nk
-        bar!(p, [NaN], [NaN], color=colors[i], linecolor=:black, label=comp_labels[i]*" (Jet)")
-        bar!(p, [NaN], [NaN], color=colors[i], linecolor=:black, fillstyle=styles[i], label=comp_labels[i]*" (Eth)")
+        bar!(p, [NaN], [NaN], color=colors[i], linecolor=:black, label=comp_labels[i]*" (Jet Fuel)")
+        bar!(p, [NaN], [NaN], color=colors[i], linecolor=:black, fillstyle=styles[i], label=comp_labels[i]*" (Ethanol)")
     end
 
     # Mark where the fan-diameter constraint starts clipping, to flag where the Jet-vs-Ethanol
     # comparison is no longer apples-to-apples (see DFAN_CLIP_RANGE definition above)
-    vline!(p, [DFAN_CLIP_RANGE], line=(:dash, 2, :gray40), label="Max DiaFan Lim (Eth)")
+    # vline!(p, [DFAN_CLIP_RANGE], line=(:dash, 2, :gray40), label="Max DiaFan Lim (Eth)")
 
     savefig(p, save_path)
     return p
@@ -175,35 +195,42 @@ println("Common ranges available: $(length(ranges_common_all)); plotting every 2
 jet_pos = [findfirst(==(round(Int,r)), rans_per_case[jet_idx]) for r in ranges_common]
 eth_pos = [findfirst(==(round(Int,r)), rans_per_case[eth_idx]) for r in ranges_common]
 
-plot_stacked_comparison_bar(ranges_common,
-    [Wpay_per_case[jet_idx][jet_pos], Wempty_per_case[jet_idx][jet_pos], Wfuel_per_case[jet_idx][jet_pos]],
-    [Wpay_per_case[eth_idx][eth_pos], Wempty_per_case[eth_idx][eth_pos], Wfuel_per_case[eth_idx][eth_pos]],
-    ["Payload", "Empty", "Fuel"], BASE_COLORS[1:3],
-    "Weight [metric ton]", "Total Weight Breakdown: Jet (solid) vs Ethanol (hatched)",
-    joinpath(save_dir, "$(save_prefi)_TotalWeight_BarCompare.png"))
+# plot_stacked_comparison_bar(ranges_common,
+#     [Wpay_per_case[jet_idx][jet_pos], Wempty_per_case[jet_idx][jet_pos], Wfuel_per_case[jet_idx][jet_pos]],
+#     [Wpay_per_case[eth_idx][eth_pos], Wempty_per_case[eth_idx][eth_pos], Wfuel_per_case[eth_idx][eth_pos]],
+#     ["Payload", "Empty", "Fuel"], BASE_COLORS[1:3],
+#     "Weight [ton]", "Total Weight Breakdown: Jet Fuel (solid) vs Ethanol (hatched)",
+#     joinpath(save_dir, "$(save_prefi)_TotalWeight_BarCompare.png"))
 
-plot_stacked_comparison_bar(ranges_common,
-    [Wfuse_per_case[jet_idx][jet_pos], Wwing_per_case[jet_idx][jet_pos], Weng_per_case[jet_idx][jet_pos], Wothers_per_case[jet_idx][jet_pos]],
-    [Wfuse_per_case[eth_idx][eth_pos], Wwing_per_case[eth_idx][eth_pos], Weng_per_case[eth_idx][eth_pos], Wothers_per_case[eth_idx][eth_pos]],
-    ["Fuselage", "Wing", "Engine", "Others"], BASE_COLORS,
-    "Weight [metric ton]", "Empty Weight Breakdown: Jet (solid) vs Ethanol (hatched)",
-    joinpath(save_dir, "$(save_prefi)_EmptyWeight_BarCompare.png"))
+#### Empty weight breakdown at 3 selected design ranges only (wider bars), with "Others" split into
+#### Landing Gear, Tails (H+V), and Hydraulics stacked on top.
+ranges_empty = [500.0, 1500.0, 2500.0]
+all(r -> round(Int,r) in ranges_common_all, ranges_empty) || error("EmptyWeight_BarCompare: not all of $(ranges_empty) nmi converged for both fuels")
+jet_pos_e = [findfirst(==(round(Int,r)), rans_per_case[jet_idx]) for r in ranges_empty]
+eth_pos_e = [findfirst(==(round(Int,r)), rans_per_case[eth_idx]) for r in ranges_empty]
+empty_comps(idx, pos) = [Wfuse_per_case[idx][pos], Wwing_per_case[idx][pos], Weng_per_case[idx][pos],
+                         Wlg_per_case[idx][pos], Wtails_per_case[idx][pos], Whyd_per_case[idx][pos]]
+plot_stacked_comparison_bar(ranges_empty, empty_comps(jet_idx, jet_pos_e), empty_comps(eth_idx, eth_pos_e),
+    ["Fuselage", "Wing", "Engine", "Landing Gear", "Horizontal & Vertical Tails", "Hydraulics"],
+    [BASE_COLORS; :darkorange; :olivedrab], #First 4 keep the old Fuselage/Wing/Engine/Others colours
+    "Weight [ton]", "Empty Weight Breakdown: Jet Fuel (solid) vs Ethanol (hatched)",
+    joinpath(save_dir, "$(save_prefi)_EmptyWeight_BarCompare.png"); bar_width=300.0, gap=30.0, xticks=ranges_empty)
 
 #### Breakdown of "Others" into 2 groups: Hydraulics & Landing Gear combined (all fixed WMTO mass
 #### fractions, so they move together and aren't independently meaningful - see discussion above;
 #### Hydraulic alone is too small to warrant its own line/segment), and Tails (Htail+Vtail combined),
 #### the genuinely independent structural driver. (Wftank/Wtesys are always 0 for these wing-fuel
 #### cases, so they're omitted; both groups are pre-combined in the extraction loop above.)
-plot_stacked_comparison_bar(ranges_common,
-    [WhydLG_per_case[jet_idx][jet_pos], Wtails_per_case[jet_idx][jet_pos]],
-    [WhydLG_per_case[eth_idx][eth_pos], Wtails_per_case[eth_idx][eth_pos]],
-    ["Hydraulics & Landing Gear", "Vertical & Horizontal Tails"], BASE_COLORS[1:2],
-    "Weight [metric ton]", "Others Breakdown: Jet (solid) vs Ethanol (hatched)",
-    joinpath(save_dir, "$(save_prefi)_Others_BarCompare.png"))
+# plot_stacked_comparison_bar(ranges_common,
+#     [WhydLG_per_case[jet_idx][jet_pos], Wtails_per_case[jet_idx][jet_pos]],
+#     [WhydLG_per_case[eth_idx][eth_pos], Wtails_per_case[eth_idx][eth_pos]],
+#     ["Hydraulics & Landing Gear", "Horizontal & Vertical Tails"], BASE_COLORS[1:2],
+#     "Weight [ton]", "Others Breakdown: Jet Fuel (solid) vs Ethanol (hatched)",
+#     joinpath(save_dir, "$(save_prefi)_Others_BarCompare.png"))
 
 #### Relative weight increase of Ethanol vs Jet, (Eth-Jet)/Jet*100, for each of the 4 empty-weight
 #### components, across the FULL common-range sweep (not just every 2nd point, since this is a line
-#### plot, not bars). As design range grows, required thrust grows too, and Engine/Others pull away
+#### plot, not bars). As design range grows, required thrust grows too, and Engine/Landing Gear pull away
 #### from Fuselage/Wing in relative terms, showing them as the main drivers of Ethanol's empty-weight penalty.
 jet_pos_all = [findfirst(==(r), rans_per_case[jet_idx]) for r in ranges_common_all]
 eth_pos_all = [findfirst(==(r), rans_per_case[eth_idx]) for r in ranges_common_all]
@@ -214,91 +241,100 @@ pct_diff(jet_vec, eth_vec) = [(eth_vec[eth_pos_all[k]] - jet_vec[jet_pos_all[k]]
 pct_fuse   = pct_diff(Wfuse_per_case[jet_idx], Wfuse_per_case[eth_idx])
 pct_wing   = pct_diff(Wwing_per_case[jet_idx], Wwing_per_case[eth_idx])
 pct_eng    = pct_diff(Weng_per_case[jet_idx], Weng_per_case[eth_idx])
-pct_others = pct_diff(Wothers_per_case[jet_idx], Wothers_per_case[eth_idx])
+pct_lg     = pct_diff(Wlg_per_case[jet_idx], Wlg_per_case[eth_idx]) #Landing gear only (tails/hydraulics dropped)
 
-#### Colors match BASE_COLORS positionally - these 4 components are exactly EmptyWeight_BarCompare's
-#### breakdown, so the line plot's colors are drawn straight from that "corresponding breakup bar plot".
-p = plot(ranges_common_all, pct_fuse, label="Fuselage", color=BASE_COLORS[1], lw=2.5, marker=:circle, markersize=3,
-         xlabel="Design/R1 Range [nmi]", ylabel="Ethanol vs Jet Weight Difference [%]", dpi=800,
-         legend=:topleft, size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18, left_margin=16Plots.mm, bottom_margin=12Plots.mm)
-plot!(p, ranges_common_all, pct_wing, label="Wing", color=BASE_COLORS[2], lw=2.5, marker=:circle, markersize=3)
-plot!(p, ranges_common_all, pct_eng, label="Engine", color=BASE_COLORS[3], lw=2.5, marker=:circle, markersize=3)
-plot!(p, ranges_common_all, pct_others, label="Others", color=BASE_COLORS[4], lw=2.5, marker=:circle, markersize=3)
+#### Colors match BASE_COLORS positionally (Landing Gear takes the old "Others" purple, as in EmptyWeight_BarCompare).
+#### Line/marker sizes match R1_Size_FuelSwap_ExtraFuelWeight_vs_Range.png (lw=4, markersize=12, no marker stroke).
+line_kw = (lw=4, markersize=12, markerstrokewidth=0)
+p = plot(ranges_common_all, pct_fuse, label="Fuselage", color=BASE_COLORS[1], marker=:circle,
+         xlabel="Design/R1 Range [nmi]", ylabel="Ethanol vs Jet Fuel Weight Difference [%]", dpi=800,
+         legend=:topleft, size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18, left_margin=16Plots.mm, bottom_margin=12Plots.mm;
+         line_kw...)
+plot!(p, ranges_common_all, pct_wing, label="Wing", color=BASE_COLORS[2], marker=:square; line_kw...)
+plot!(p, ranges_common_all, pct_eng, label="Engine", color=BASE_COLORS[3], marker=:diamond; line_kw...)
+plot!(p, ranges_common_all, pct_lg, label="Landing Gear", color=BASE_COLORS[4], marker=:utriangle; line_kw...)
 hline!(p, [0.0], line=(:dash, 1, :black), label="")
-vline!(p, [DFAN_CLIP_RANGE], line=(:dash, 2, :gray40), label="Max DiaFan Lim (Eth)")
+# vline!(p, [DFAN_CLIP_RANGE], line=(:dash, 2, :gray40), label="Max DiaFan Lim (Eth)")
 savefig(p, joinpath(save_dir, "$(save_prefi)_ComponentPctDiff_vs_Range.png"))
+
+#### Absolute Ethanol-vs-Jet weight increase [metric ton]: landing gear vs tail-related structure (tails + tail cone +
+#### fuselage side/"vertical-axis" bending material, the latter two sized by the vertical-tail load) vs the remaining
+#### fuselage components (horizontal-axis bending, shell, ...: mixed tail/landing/pressure drivers).
+abs_diff(jet_vec, eth_vec) = [eth_vec[eth_pos_all[k]] - jet_vec[jet_pos_all[k]] for k in eachindex(ranges_common_all)]
+d_fuseVt    = abs_diff(WfuseVt_per_case[jet_idx], WfuseVt_per_case[eth_idx])
+d_fuseOther = abs_diff(Wfuse_per_case[jet_idx], Wfuse_per_case[eth_idx]) .- d_fuseVt
+d_tails     = abs_diff(Wtails_per_case[jet_idx], Wtails_per_case[eth_idx])
+d_lg        = abs_diff(Wlg_per_case[jet_idx], Wlg_per_case[eth_idx])
+
+d_tailRel = d_fuseVt .+ d_tails #Tails + tail cone + fuselage side ("vertical-axis") bending material
+p_abs = plot(ranges_common_all, d_lg, label="Landing Gear", color=BASE_COLORS[4], marker=:utriangle,
+             xlabel="Design/R1 Range [nmi]", ylabel="Ethanol vs Jet Fuel Weight Increase [ton]", dpi=800,
+             legend=:topleft, size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18, left_margin=16Plots.mm, bottom_margin=12Plots.mm;
+             line_kw...)
+plot!(p_abs, ranges_common_all, d_tailRel, label="Tails, Tail Cone & Fuselage Side Bending Material", color=:darkorange, marker=:diamond; line_kw...)
+plot!(p_abs, ranges_common_all, d_fuseOther, label="Other Fuselage Components", color=BASE_COLORS[1], marker=:square; line_kw...)
+hline!(p_abs, [0.0], line=(:dash, 1, :black), label="")
+savefig(p_abs, joinpath(save_dir, "$(save_prefi)_TailRelated_vs_LandingGear_AbsDiff_vs_Range.png"))
 
 #### Same relative-increase line plot, but for the "Others" breakdown (Hydraulics & Landing Gear, Vertical & Horizontal Tails)
 #### - colors match BASE_COLORS[1:2] positionally, drawn from Others_BarCompare's own palette.
 pct_hydLG = pct_diff(WhydLG_per_case[jet_idx], WhydLG_per_case[eth_idx])
 pct_tails = pct_diff(Wtails_per_case[jet_idx], Wtails_per_case[eth_idx])
 
-p2 = plot(ranges_common_all, pct_hydLG, label="Hydraulics & Landing Gear", color=BASE_COLORS[1], lw=2.5, marker=:circle, markersize=3,
-          xlabel="Design/R1 Range [nmi]", ylabel="Ethanol vs Jet Weight Difference [%]", dpi=800,
-          legend=:topleft, size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18, left_margin=16Plots.mm, bottom_margin=12Plots.mm)
-plot!(p2, ranges_common_all, pct_tails, label="Vertical & Horizontal Tails", color=BASE_COLORS[2], lw=2.5, marker=:circle, markersize=3)
-hline!(p2, [0.0], line=(:dash, 1, :black), label="")
-vline!(p2, [DFAN_CLIP_RANGE], line=(:dash, 2, :gray40), label="Max DiaFan Lim (Eth)")
-savefig(p2, joinpath(save_dir, "$(save_prefi)_Others_ComponentPctDiff_vs_Range.png"))
+# p2 = plot(ranges_common_all, pct_hydLG, label="Hydraulics & Landing Gear", color=BASE_COLORS[1], lw=2.5, marker=:circle, markersize=3,
+#           xlabel="Design/R1 Range [nmi]", ylabel="Ethanol vs Jet Fuel Weight Difference [%]", dpi=800,
+#           legend=:topleft, size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18, left_margin=16Plots.mm, bottom_margin=12Plots.mm)
+# plot!(p2, ranges_common_all, pct_tails, label="Horizontal & Vertical Tails", color=BASE_COLORS[2], lw=2.5, marker=:circle, markersize=3)
+# hline!(p2, [0.0], line=(:dash, 1, :black), label="")
+# vline!(p2, [DFAN_CLIP_RANGE], line=(:dash, 2, :gray40), label="Max DiaFan Lim (Eth)")
+# savefig(p2, joinpath(save_dir, "$(save_prefi)_Others_ComponentPctDiff_vs_Range.png"))
 
-#### Wing inboard (root) bending moment (the load actually used to size the inboard spar, see
-#### wing_weights.jl) across the range sweep, Jet vs Ethanol. Outboard omitted - inboard alone is
-#### enough to show the trend, and the outboard curve tracked it closely anyway.
-Minn_jet_all = [Minn_per_case[jet_idx][jet_pos_all[k]] for k in eachindex(ranges_common_all)]
-Minn_eth_all = [Minn_per_case[eth_idx][eth_pos_all[k]] for k in eachindex(ranges_common_all)]
-
-p3 = plot(ranges_common_all, Minn_jet_all, label="Jet", color=BASE_COLORS[1], lw=2.5, marker=:circle, markersize=3,
-          xlabel="Design/R1 Range [nmi]", ylabel="Bending Moment [kN*m]", dpi=800,
-          legend=:topleft, size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18, left_margin=16Plots.mm, bottom_margin=12Plots.mm)
-plot!(p3, ranges_common_all, Minn_eth_all, label="Ethanol", color=BASE_COLORS[2], lw=2.5, marker=:circle, markersize=3)
-vline!(p3, [DFAN_CLIP_RANGE], line=(:dash, 2, :gray40), label="Max DiaFan Lim (Eth)")
-savefig(p3, joinpath(save_dir, "$(save_prefi)_WingBendingMoment_vs_Range.png"))
-
-#### Wing root chord, Jet vs Ethanol, across the range sweep - the geometric quantity that drives the
-#### c^3 structural-efficiency effect discussed above (root chord feeds the inboard spar-cap sizing).
-RootChord_jet_all = [RootChord_per_case[jet_idx][jet_pos_all[k]] for k in eachindex(ranges_common_all)]
-RootChord_eth_all = [RootChord_per_case[eth_idx][eth_pos_all[k]] for k in eachindex(ranges_common_all)]
-
-p3b = plot(ranges_common_all, RootChord_jet_all, label="Jet", color=BASE_COLORS[1], lw=2.5, marker=:circle, markersize=3,
-           xlabel="Design/R1 Range [nmi]", ylabel="Root Chord [m]", dpi=800,
-           legend=:topleft, size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18, left_margin=16Plots.mm, bottom_margin=12Plots.mm)
-plot!(p3b, ranges_common_all, RootChord_eth_all, label="Ethanol", color=BASE_COLORS[2], lw=2.5, marker=:circle, markersize=3)
-vline!(p3b, [DFAN_CLIP_RANGE], line=(:dash, 2, :gray40), label="Max DiaFan Lim (Eth)")
-savefig(p3b, joinpath(save_dir, "$(save_prefi)_WingRootChord_vs_Range.png"))
-
-#### Wing "density" = wing structural weight / wing planform area, Jet vs Ethanol, across the range sweep
-WingDensity_jet = [1000.0 * Wwing_per_case[jet_idx][jet_pos_all[k]] / WingS_per_case[jet_idx][jet_pos_all[k]]
-                   for k in eachindex(ranges_common_all)] #[kg/m^2]
-WingDensity_eth = [1000.0 * Wwing_per_case[eth_idx][eth_pos_all[k]] / WingS_per_case[eth_idx][eth_pos_all[k]]
-                   for k in eachindex(ranges_common_all)] #[kg/m^2]
-
-p4 = plot(ranges_common_all, WingDensity_jet, label="Jet", color=BASE_COLORS[1], lw=2.5, marker=:circle, markersize=3,
-          xlabel="Design/R1 Range [nmi]", ylabel="Wing Mass Density [kg/m^2]", dpi=800,
-          legend=:bottomleft, size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18, left_margin=16Plots.mm, bottom_margin=12Plots.mm)
-plot!(p4, ranges_common_all, WingDensity_eth, label="Ethanol", color=BASE_COLORS[2], lw=2.5, marker=:circle, markersize=3)
-vline!(p4, [DFAN_CLIP_RANGE], line=(:dash, 2, :gray40), label="Max DiaFan Lim (Eth)")
-savefig(p4, joinpath(save_dir, "$(save_prefi)_WingDensity_vs_Range.png"))
+#### (Wing bending moment / root chord / wing density plots replaced by WingLoad_PctDiff_vs_Range.png below)
 
 #### Empty weight only (not broken down by component), Jet vs Ethanol, across each case's own full range sweep
-p5 = plot(rans_per_case[jet_idx], Wempty_per_case[jet_idx], label="Jet", color=BASE_COLORS[1], lw=2.5, marker=:circle, markersize=3,
-          xlabel="Design/R1 Range [nmi]", ylabel="Empty Weight [metric ton]", dpi=800,
-          legend=:topleft, size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18, left_margin=16Plots.mm, bottom_margin=12Plots.mm)
-plot!(p5, rans_per_case[eth_idx], Wempty_per_case[eth_idx], label="Ethanol", color=BASE_COLORS[2], lw=2.5, marker=:circle, markersize=3)
-vline!(p5, [DFAN_CLIP_RANGE], line=(:dash, 2, :gray40), label="Max DiaFan Lim (Eth)")
-savefig(p5, joinpath(save_dir, "$(save_prefi)_EmptyWeight_vs_Range.png"))
+# p5 = plot(rans_per_case[jet_idx], Wempty_per_case[jet_idx], label="Jet Fuel", color=BASE_COLORS[1], lw=2.5, marker=:circle, markersize=3,
+#           xlabel="Design/R1 Range [nmi]", ylabel="Empty Weight [ton]", dpi=800,
+#           legend=:topleft, size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18, left_margin=16Plots.mm, bottom_margin=12Plots.mm)
+# plot!(p5, rans_per_case[eth_idx], Wempty_per_case[eth_idx], label="Ethanol", color=BASE_COLORS[2], lw=2.5, marker=:circle, markersize=3)
+# vline!(p5, [DFAN_CLIP_RANGE], line=(:dash, 2, :gray40), label="Max DiaFan Lim (Eth)")
+# savefig(p5, joinpath(save_dir, "$(save_prefi)_EmptyWeight_vs_Range.png"))
 
-#### Relative Ethanol-vs-Jet difference in takeoff weight, engine thrust (at rotate), and fan area
-Afan_per_case = [(pi/4) .* d.^2 for d in dfan_per_case] #[m^2], derived from the fan diameter already extracted above
+#### Relative Ethanol-vs-Jet difference in start-of-cruise weight, start-of-cruise thrust (the engine sizing
+#### point), and corrected total mass flow (Fitzgerald bare-engine weight in tfweight.jl is a(BPR)*mcore^b,
+#### i.e. effectively proportional to total flow; core flow alone misses the BPR effect). Line/marker format matches ComponentPctDiff_vs_Range.png.
 
-pct_WTO    = pct_diff(WTO_per_case[jet_idx], WTO_per_case[eth_idx])
-pct_Thrust = pct_diff(thrust_TO_per_case[jet_idx], thrust_TO_per_case[eth_idx])
-pct_Afan   = pct_diff(Afan_per_case[jet_idx], Afan_per_case[eth_idx])
+pct_Wcr1      = pct_diff(Wcr1_per_case[jet_idx], Wcr1_per_case[eth_idx])
+pct_Thrustcr1 = pct_diff(thrust_cr1_per_case[jet_idx], thrust_cr1_per_case[eth_idx])
+pct_mtot      = pct_diff(mtot_per_case[jet_idx], mtot_per_case[eth_idx])
 
-p6 = plot(ranges_common_all, pct_WTO, label="Takeoff Weight", color=:teal, lw=2.5, marker=:circle, markersize=3,
-         xlabel="Design/R1 Range [nmi]", ylabel="Ethanol vs Jet Difference [%]", dpi=800,
-         legend=:topleft, size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18, left_margin=16Plots.mm, bottom_margin=12Plots.mm)
-plot!(p6, ranges_common_all, pct_Thrust, label="Takeoff Thrust", color=:crimson, lw=2.5, marker=:circle, markersize=3)
-plot!(p6, ranges_common_all, pct_Afan, label="Fan Area", color=:royalblue, lw=2.5, marker=:circle, markersize=3)
+p6 = plot(ranges_common_all, pct_Wcr1, label="Start of Cruise Weight", color=:teal, marker=:circle,
+         xlabel="Design/R1 Range [nmi]", ylabel="Ethanol vs Jet Fuel Difference [%]", dpi=800,
+         legend=:topleft, size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18, left_margin=16Plots.mm, bottom_margin=12Plots.mm;
+         line_kw...)
+plot!(p6, ranges_common_all, pct_Thrustcr1, label="Start of Cruise Thrust", color=:crimson, marker=:square; line_kw...)
+plot!(p6, ranges_common_all, pct_mtot, label="Corrected Engine Mass Flow", color=:royalblue, marker=:diamond; line_kw...)
+# Component weights drawn on top in light grey (no marker), told apart by line style:
+# Landing gear (fixed fraction of MTOW) follows the weight curve, engine weight follows the total mass flow
+plot!(p6, ranges_common_all, pct_lg, label="Landing Gear Weight", color=:gray60, ls=:dash, lw=3, marker=:none)
+plot!(p6, ranges_common_all, pct_eng, label="Engine Weight", color=:gray60, ls=:dot, lw=3, marker=:none)
 hline!(p6, [0.0], line=(:dash, 1, :black), label="")
-vline!(p6, [DFAN_CLIP_RANGE], line=(:dash, 2, :gray40), label="Max DiaFan Lim (Eth)")
-savefig(p6, joinpath(save_dir, "$(save_prefi)_WTO_Thrust_FanArea_PctDiff.png"))
+# vline!(p6, [DFAN_CLIP_RANGE], line=(:dash, 2, :gray40), label="Max DiaFan Lim (Eth)")
+savefig(p6, joinpath(save_dir, "$(save_prefi)_WTO_Thrust_MassFlow_PctDiff.png"))
+
+#### Why the Ethanol wing weight does not grow: % difference (Ethanol vs Jet) of the wing design lift, root chord,
+#### root bending moment (TASOPT's sizing moment, after weight/fuel/engine relief), and wing weight.
+#### With span fixed at the limit, chord tracks lift -> deeper box offsets the moment, and relief (mostly wing
+#### fuel) keeps the moment below lift. Line/marker format matches ComponentPctDiff_vs_Range.png.
+pct_lift      = pct_diff(WingLift_per_case[jet_idx], WingLift_per_case[eth_idx])
+pct_chord     = pct_diff(RootChord_per_case[jet_idx], RootChord_per_case[eth_idx])
+pct_Mroot     = pct_diff(Minn_per_case[jet_idx], Minn_per_case[eth_idx])
+
+p7 = plot(ranges_common_all, pct_lift, label="Wing Design Lift", color=:teal, marker=:circle,
+          xlabel="Design/R1 Range [nmi]", ylabel="Ethanol vs Jet Fuel Difference [%]", dpi=800,
+          legend=:topleft, size=(1400, 900), titlefontsize=21, guidefontsize=24, tickfontsize=18, legendfontsize=18, left_margin=16Plots.mm, bottom_margin=12Plots.mm;
+          line_kw...)
+plot!(p7, ranges_common_all, pct_chord, label="Wing Root Chord", color=:royalblue, marker=:square; line_kw...)
+plot!(p7, ranges_common_all, pct_Mroot, label="Root Bending Moment", color=:crimson, marker=:diamond; line_kw...)
+plot!(p7, ranges_common_all, pct_wing, label="Wing Weight", color=:purple, marker=:utriangle; line_kw...)
+hline!(p7, [0.0], line=(:dash, 1, :black), label="")
+savefig(p7, joinpath(save_dir, "$(save_prefi)_WingLoad_PctDiff_vs_Range.png"))
