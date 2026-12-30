@@ -9,12 +9,12 @@ include(joinpath(@__DIR__,"../UtilityFunctions/Extract.jl"))
 using .Extract: extract_acModel_compact!, init_results_2Layers, plot_cases_specified
 
 #### Setup IO
-# Input case names - Retrofit
-model_dir  = "../ModelSaved"
-caseKeys   = ["Opti_Jet_NoACT_V3_R1Size_","Opti_Jet_NoACT_V3_1_R1Size_","Opti_Jet_NoACT_V3_2_R1Size_","Opti_Jet_NoACT_V3_3_R1Size_","Opti_Jet_NoACT_V3_4_R1Size_","Opti_Jet_NoACT_V3_5_R1Size_","Opti_Jet_NoACT_V3_6_R1Size_","Opti_Jet_NoACT_V3_7_R1Size_"]
-ranges     = collect(300:100:3000) 
+# Input case names: R1S rerun generations
+model_dir  = joinpath(@__DIR__, "../ModelSaved")
+caseKeys   = ["Opti_Eth_NoACT_R1Sz_Max8_210S_M078_V1_","Opti_Eth_NoACT_R1Sz_Max8_210S_M078_V2_"]
+ranges     = collect(300:100:3000)
 # Output directory
-save_name  = "Opti_Jet_NoACT_V3_8_R1Size_" #Save the new model to
+save_name  = "Opti_Eth_NoACT_R1Sz_Max8_210S_M078_V2B_" #Save the new model to
 # Fields to read out
 const fields = [:(parm[imPFEI,1])]
 
@@ -24,27 +24,36 @@ mkpath(save_dir)
 
 #### Initialization
 dataset = [init_results_2Layers(length(ranges), fields) for _ in caseKeys] #[dataset[Expr][:],...]
+PFEI_collected = fill(Inf, length(ranges), length(caseKeys)) #nRange*nCases, Inf = no saved model
 
 #### Extract data for the sized missions
 for (j, caseKey) in enumerate(caseKeys)
     for (i, ran) in enumerate(ranges)
         # Read in the case
         ac_dir = joinpath(model_dir,caseKey,caseKey*"$(round(Int,ran)).jld2")
+        if !isfile(ac_dir)
+            println("File, $(ac_dir), not found: skipped")
+            continue
+        end
         ac = quickload_aircraft(ac_dir)
         println("File, $(ac_dir), read successfully")
         # Extract data
         extract_acModel_compact!(ac, dataset[j], i)
+        PFEI_collected[i, j] = dataset[j][:(parm[imPFEI,1])][i]
         println("Data case $(j) at range $(ran) collected successfully")
     end
 end
 
 #### Screen out the best performance at each range
-PFEI_collected = [d[:(parm[imPFEI,1])] for d in dataset] #nCases*nRange
-PFEI_collected = reduce(hcat, PFEI_collected)
-idx_col_best = map(argmin, eachrow(PFEI_collected))  
+idx_col_best = map(argmin, eachrow(PFEI_collected))
+for (i, ran) in enumerate(ranges)
+    isinf(PFEI_collected[i, idx_col_best[i]]) ? println("Range $(round(Int,ran)): no saved model in any case") :
+        println("Range $(round(Int,ran)): best from $(caseKeys[idx_col_best[i]]), PFEI = $(PFEI_collected[i, idx_col_best[i]])")
+end
 
 #### Save the copy the corresponding best model from each case into the new folder
 for (idx,idx_best) in enumerate(idx_col_best)
+    isinf(PFEI_collected[idx, idx_best]) && continue # no case has this range
     ran = round(Int, ranges[idx])
     #
     src = joinpath(model_dir,
