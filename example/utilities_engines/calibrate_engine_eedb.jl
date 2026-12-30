@@ -93,7 +93,7 @@ respec(s::RunEngine.TFDesignSpec; kw...) =
 
 """
     size_engine_corner(par, spec; Fe_rated, cond_corner=FlightCond(0, 0; ΔT=15), Tt4_TO0=spec.Tt4+50,
-                       tol=0.5, maxiter=15) -> (; eng, Tt4_TO, converged, spec, iters)
+                       tol=0.5, maxiter=30) -> (; eng, Tt4_TO, converged, spec, iters)
 
 Size the engine with turbine cooling sized at the take-off flat-rating corner point instead of at
 a prescribed take-off Tt4. A flat-rated engine holds rated thrust up to the corner ambient
@@ -112,7 +112,7 @@ evaluation).
 """
 function size_engine_corner(par::RunEngine.TFParams, spec::RunEngine.TFDesignSpec; Fe_rated::Real,
                             cond_corner::RunEngine.FlightCond = RunEngine.FlightCond(0.0, 0.0; ΔT = 15.0),
-                            Tt4_TO0::Real = spec.Tt4 + 50.0, tol::Real = 0.5, maxiter::Int = 15)
+                            Tt4_TO0::Real = spec.Tt4 + 50.0, tol::Real = 0.5, maxiter::Int = 30)
     Tt4_TO = Float64(Tt4_TO0)
     eng = nothing; spec_c = spec; guess = nothing; converged = false; iters = 0
     for iter in 1:maxiter
