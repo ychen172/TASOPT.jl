@@ -87,26 +87,83 @@ function apply_params(par0::RunEngine.TFParams, spec0::RunEngine.TFDesignSpec,
     return par, RunEngine.TFDesignSpec(; kw...)
 end
 
+"""Copy of an (immutable) TFDesignSpec with some fields replaced, e.g. `respec(spec; Tt4_TO = 1800.0)`."""
+respec(s::RunEngine.TFDesignSpec; kw...) =
+    RunEngine.TFDesignSpec(; (f => getfield(s, f) for f in fieldnames(RunEngine.TFDesignSpec))..., kw...)
+
 """
-    evaluate_engine(par, spec, data; sls=FlightCond(0,0), quiet=true)
-        -> (; sized::Bool, eng, res::Vector{Union{Nothing,TFOperRes}})
+    size_engine_corner(par, spec; Fe_rated, cond_corner=FlightCond(0, 0; ΔT=15), Tt4_TO0=spec.Tt4+50,
+                       tol=0.5, maxiter=15) -> (; eng, Tt4_TO, converged, spec, iters)
+
+Size the engine with turbine cooling sized at the take-off flat-rating corner point instead of at
+a prescribed take-off Tt4. A flat-rated engine holds rated thrust up to the corner ambient
+temperature and reaches its maximum Tt4 exactly there, so that is the hottest rated-thrust
+operating point and the natural cooling-sizing condition. (EASA TCDS E.003 Issue 06 Sec. 6.1:
+CFM56-5B3 take-off thrust "constant ... below 30 °C" = ISA+15 at sea level; for the CFM56-7B,
+TCDS E.004 does not state it, secondary sources give 30 °C.)
+
+Fixed-point loop on the cooling-sizing Tt4 (Tt4_TO):
+  1. size_engine with cooling sized at (cond_corner, Tt4_TO)          [RunEngine.size_engine]
+  2. run off-design at cond_corner with Fe = Fe_rated, no offtakes -> Tt4_corner
+  3. Tt4_TO = Tt4_corner; repeat until |change| < tol [K]
+`spec.cond_TO`/`spec.Tt4_TO` are overwritten; everything else in `spec` is the design point.
+Throws if sizing or the corner off-design point does not converge (the caller treats it as a failed
+evaluation).
+"""
+function size_engine_corner(par::RunEngine.TFParams, spec::RunEngine.TFDesignSpec; Fe_rated::Real,
+                            cond_corner::RunEngine.FlightCond = RunEngine.FlightCond(0.0, 0.0; ΔT = 15.0),
+                            Tt4_TO0::Real = spec.Tt4 + 50.0, tol::Real = 0.5, maxiter::Int = 15)
+    Tt4_TO = Float64(Tt4_TO0)
+    eng = nothing; spec_c = spec; guess = nothing; converged = false; iters = 0
+    for iter in 1:maxiter
+        iters = iter
+        spec_c = respec(spec; cond_TO = cond_corner, Tt4_TO = Tt4_TO)
+        eng, _, _ = RunEngine.size_engine(par, spec_c)
+        eng.des.Lconv || error("size_engine_corner: design point not converged (iteration $iter)")
+        r, _ = RunEngine.run_offdes(eng, cond_corner; Fe = Fe_rated, mofft = 0.0, Pofft = 0.0, guess = guess)
+        r.Lconv || error("size_engine_corner: corner-point off-design not converged (iteration $iter)")
+        guess = r
+        change = abs(r.Tt4 - Tt4_TO)
+        Tt4_TO = r.Tt4
+        if change < tol
+            converged = true
+            break
+        end
+    end
+    return (; eng, Tt4_TO, converged, spec = spec_c, iters)
+end
+
+"""
+    evaluate_engine(par, spec, data; sls=FlightCond(0,0), quiet=true, corner=nothing)
+        -> (; sized::Bool, eng, res::Vector{Union{Nothing,TFOperRes}}, Tt4_TO)
 
 Size the engine, then run every EEDB row at SLS with its thrust prescribed and zero offtakes.
 Rows are run in decreasing-thrust order, each warm-started from the last converged row (a cold
 start from the design point is unreliable at idle). A row that throws gives `nothing`; a row that
-returns but did not converge is kept (check `.Lconv`).
+returns but did not converge is kept (check `.Lconv`). With `corner = nothing`
+cooling is sized as in `spec` (cond_TO, Tt4_TO). With `corner = (; Fe_rated, cond_corner)` (cond_corner
+optional, default SLS ISA+15) cooling is sized at the flat-rating corner point via `size_engine_corner`,
+and the resulting cooling-sizing Tt4 is returned as `Tt4_TO` (NaN otherwise).
 """
 function evaluate_engine(par::RunEngine.TFParams, spec::RunEngine.TFDesignSpec, data::EEDBData;
-                         sls::RunEngine.FlightCond = RunEngine.FlightCond(0.0, 0.0), quiet::Bool = true)
+                         sls::RunEngine.FlightCond = RunEngine.FlightCond(0.0, 0.0), quiet::Bool = true,
+                         corner = nothing)
     run() = begin
         res = Vector{Union{Nothing,RunEngine.TFOperRes}}(nothing, length(data.Fn_N))
         eng = nothing
+        Tt4_TO = NaN
         try
-            eng, _, _ = RunEngine.size_engine(par, spec)
-            eng.des.Lconv || return (; sized = false, eng, res)
+            if corner === nothing
+                eng, _, _ = RunEngine.size_engine(par, spec)
+            else
+                sc = size_engine_corner(par, spec; corner...)
+                sc.converged || return (; sized = false, eng = sc.eng, res, Tt4_TO = sc.Tt4_TO)
+                eng, Tt4_TO = sc.eng, sc.Tt4_TO
+            end
+            eng.des.Lconv || return (; sized = false, eng, res, Tt4_TO)
         catch e
             e isa InterruptException && rethrow()
-            return (; sized = false, eng, res)
+            return (; sized = false, eng, res, Tt4_TO)
         end
         guess = nothing
         for i in eachindex(data.Fn_N)
@@ -118,7 +175,7 @@ function evaluate_engine(par::RunEngine.TFParams, spec::RunEngine.TFDesignSpec, 
                 e isa InterruptException && rethrow()
             end
         end
-        (; sized = true, eng, res)
+        (; sized = true, eng, res, Tt4_TO)
     end
     return quiet ? with_logger(run, NullLogger()) : run()
 end
@@ -163,7 +220,8 @@ the penalty without the failed-row part, for comparison with the total.
 function make_obj(par0::RunEngine.TFParams, spec0::RunEngine.TFDesignSpec,
                   parameters::AbstractVector{<:ObjectiveFactory.Parameter}, data::EEDBData;
                   pilc_expo::Union{Nothing,Real} = nothing, eta_range = nothing, pen_wei::AbstractVector{<:Real} = [1/3, 1/3, 1/3],
-                  print_every::Int = 50, pen_failed_sizing::Real = 10000.0, pen_failed_engine::Real = 300.0)
+                  print_every::Int = 50, pen_failed_sizing::Real = 10000.0, pen_failed_engine::Real = 300.0,
+                  corner = nothing)
     isempty(parameters) && throw(ArgumentError("`parameters` cannot be empty"))
     length(pen_wei) == 3 || throw(ArgumentError("three weights needed: fuel flow, OPR, BPR"))
     hist = ObjectiveFactory.OptHistory()
@@ -172,7 +230,7 @@ function make_obj(par0::RunEngine.TFParams, spec0::RunEngine.TFDesignSpec,
         (grad === nothing || isempty(grad)) || throw(ArgumentError("No gradient available; use derivative-free NLopt algorithms"))
         count += 1
         par, spec = apply_params(par0, spec0, parameters, x; pilc_expo, eta_range)
-        ev = evaluate_engine(par, spec, data)
+        ev = evaluate_engine(par, spec, data; corner)
         pen = eedb_penalty(ev, data; pen_wei, pen_failed_sizing, pen_failed_engine)
         if ev.sized
             nfail = count_failed(ev)
@@ -206,9 +264,9 @@ function calibrate!(par0::RunEngine.TFParams, spec0::RunEngine.TFDesignSpec,
                     alg_glo::Symbol = :GN_CRS2_LM, maxeval_glo::Int = 2000,
                     alg_loc::Symbol = :LN_NELDERMEAD, maxeval_loc::Int = 2000,
                     ftol_rel::Real = 1e-8, run_global::Bool = true, print_every::Int = 50,
-                    seed::Union{Nothing,Integer} = nothing)
+                    seed::Union{Nothing,Integer} = nothing, corner = nothing)
     seed === nothing || NLopt.srand(seed)
-    (; obj!, hist) = make_obj(par0, spec0, parameters, data; pilc_expo, eta_range, pen_wei, print_every)
+    (; obj!, hist) = make_obj(par0, spec0, parameters, data; pilc_expo, eta_range, pen_wei, print_every, corner)
     lo = [p.bon_lo for p in parameters]; up = [p.bon_up for p in parameters]
     x0 = clamp.([p.val for p in parameters], lo, up)
     status_glo = :SKIPPED
