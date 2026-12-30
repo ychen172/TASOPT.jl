@@ -129,12 +129,13 @@ push!(con_opt, Constraint(:(pare[ieTmet1, :, 1]); pen_sca=pen_scale_constraints,
 push!(con_opt, Constraint(:(parg[igdfan]); pen_sca=pen_scale_constraints, lim_up=3.0)) # [m] Maximum fan diameter
 push!(con_opt, Constraint(:(parm[imWTO, 1]); pen_sca=pen_scale_constraints, lim_up=:(parg[igWMTO]), eps_buff=1e-4)) # [N] Maximum takeoff weight
 push!(con_opt, Constraint(:(parm[imVfuel, 1]); pen_sca=pen_scale_constraints, lim_up=:(parg[igVfmax]), eps_buff=1e-4)) # [m3] Maximum fuel volume
+push!(con_opt, Constraint(:(para[iacdpw, ipclimb2:ipdescent4, 1]); pen_sca=pen_scale_constraints, lim_lo=1e-4)) # Wing profile cd must stay positive (guards airfoil-database extrapolation exploits); 1e-4 not 0 since a zero limit gives an Inf penalty, valid designs sit at >=1.5e-3
 # Parameters to be optimized (Initial guess(Only for local search), Upper bound, Lower bound, Initial Step Size(Only for local search))
 bound_glob = Parameter[] #Step size = 1/5 of local search span = 1/5 * 1/4 * global search span specified below
 push!(bound_glob, Parameter(:(wing.layout.sweep), 30.0, 60.0, 0.0, 5.0)) # [deg] Wing sweep angle
 push!(bound_glob, Parameter(:(wing.layout.AR), 10.0, 20.0, 5.0, 1.5)) # Wing aspect ratio
-push!(bound_glob, Parameter(:(wing.inboard.cross_section.thickness_to_chord), 0.2, 0.6, 0.04, 0.05)) # Wing inner thickness to chord
-push!(bound_glob, Parameter(:(wing.outboard.cross_section.thickness_to_chord), 0.2, 0.6, 0.04, 0.05))
+push!(bound_glob, Parameter(:(wing.inboard.cross_section.thickness_to_chord), 0.13, 0.15, 0.09, 0.01)) # Wing inner thickness to chord, kept within the airfoil database (t/c 0.09-0.145; airfun extrapolates outside it)
+push!(bound_glob, Parameter(:(wing.outboard.cross_section.thickness_to_chord), 0.13, 0.15, 0.09, 0.01)) # Wing outer thickness to chord, kept within the airfoil database
 push!(bound_glob, Parameter(:(wing.inboard.λ), 0.7, 0.7, 0.1, 0.1)) # Wing inner taper ratio, capped at 0.7 (TASOPT default) as a stand-in for the Yehudi TASOPT does not model (gear, flaps)
 push!(bound_glob, Parameter(:(wing.outboard.λ), 0.3, 1.0, 0.25, 0.1)) # Wing outer taper ratio ct/co, floored at 0.25 (TASOPT default) as a stand-in for tip stall/roll control TASOPT does not model
 push!(bound_glob, Parameter(:(para[iarcls, ipclimb2:ipdescent4, 1]), 1.0, 2.0, 0.4, 0.15)) # Wing cl ratio span break to root at cruise
