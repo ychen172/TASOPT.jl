@@ -6,9 +6,18 @@
   the spread of their combustor-inlet conditions (T3, P3, fuel flow, burner air, FAR) goes on to the
   combustor CRN calibration.
 
+  Engine: set `engine` below to "7B" (CFM56-7B, 3-stage booster) or "5B" (CFM56-5B, 4-stage booster). The
+  two runs differ only in the EEDB CSV (and hence Fmax) and the LPC/HPC split grid, shifted up one stage for
+  the 5B. Each engine writes to its own folder Calib_EEDB_Grid_<engine_key>_V1.
+
   Swept (fixed during each calibration):
     pilc_expo  LPC/HPC split, pilc = pihc^pilc_expo, as equivalent LPC stages n/9 (HPC has 9 stages):
-               2/9, 3/9 (booster only), 3.5/9, 4/9 (booster + fan hub ~ 1 stage), 5/9
+               7B: 2/9, 3/9 (booster only), 3.5/9, 4/9 (booster + fan hub ~ 1 stage), 5/9
+               5B: 3/9, 4/9 (booster only), 4.5/9, 5/9 (booster + fan hub ~ 1 stage), 6/9
+               (7B fits piled at the top edge 5/9, so the 5B's 6/9 tests that edge.)
+               Caveat when reading the top split: TASOPT's core skips the fan (pt19c = pt18) while EEDB OPR
+               includes the fan hub, so the LPC must absorb the hub PR and the fit drifts to high splits; and
+               at 6/9 the pihc >= 8 bound forces core OPR >= 32 (5B smoke test: pihc pinned at 8, OPR error 3.4 %).
     Fn_frac    design (start-of-cruise) thrust / max rated thrust
     alt_ft     design altitude (Mach fixed 0.78)
     Tmetal     max turbine metal temperature (effective cooling-model knob); Shukla 7B baseline 1280 K
@@ -21,7 +30,7 @@
   Usage:  julia calib_engine_eedb_grid.jl task_id num_tasks
           (SLURM: sbatch -a 1-90 --time=09:00:00 julia-jobArr-orcd-notf.sh <this script>)
   Task k runs grid ids k:num_tasks:N and appends after EACH point (re-running skips finished ids).
-  Merge with:  julia calib_engine_eedb_sweep_collect.jl Calib_EEDB_Grid_CFM56_7B_RQL_V1
+  Merge with:  julia calib_engine_eedb_sweep_collect.jl Calib_EEDB_Grid_CFM56_7B_RQL_V1   (or _5B_RQL_V1)
 ==========================================================================================#
 using TASOPT
 using CSV, DataFrames, Printf
@@ -40,7 +49,8 @@ num_tasks = length(ARGS) >= 2 ? parse(Int, ARGS[2]) : 1
 @assert 1 <= task_id <= num_tasks
 
 #### Setup
-engine_key = "CFM56_7B_RQL"
+engine     = "7B" # "7B" (CFM56-7B) or "5B" (CFM56-5B)
+engine_key = Dict("7B" => "CFM56_7B_RQL", "5B" => "CFM56_5B_RQL")[engine]
 sweep_key  = "Calib_EEDB_Grid_$(engine_key)_V1"
 save_dir   = joinpath(__TASOPTroot__, "../example/ModelSaved/$(sweep_key)")
 mkpath(save_dir)
@@ -65,7 +75,7 @@ function eta_range_for(d_turb)
 end
 
 #### Grid of fixed parameters (flattened; order of the product = order of grid ids)
-grid_pilc_expo = [2, 3, 3.5, 4, 5] ./ 9                          # equivalent LPC stages / 9 HPC stages
+grid_pilc_expo = Dict("7B" => [2, 3, 3.5, 4, 5], "5B" => [3, 4, 4.5, 5, 6])[engine] ./ 9 # equivalent LPC stages / 9 HPC stages
 grid_Fn_frac   = [0.15, 0.1875, 0.225, 0.2625, 0.30]
 grid_alt_ft    = [31000.0, 33000.0, 35000.0, 37000.0, 39000.0]
 grid_Tmetal    = [1200.0, 1250.0, 1300.0, 1350.0, 1400.0, 1450.0, 1500.0]

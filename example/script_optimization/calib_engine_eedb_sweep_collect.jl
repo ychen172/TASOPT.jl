@@ -1,7 +1,7 @@
-#= Merge the per-task outputs of calib_engine_eedb_sweep.jl into summary_all.csv and points_all.csv.
+#= Merge the per-task outputs of calib_engine_eedb_grid.jl into summary_all.csv and points_all.csv.
    Usage: julia calib_engine_eedb_sweep_collect.jl [sweep_key]   =#
 using TASOPT, CSV, DataFrames
-sweep_key = length(ARGS) >= 1 ? ARGS[1] : "Calib_EEDB_Sweep_CFM56_7B_RQL_Pilot1"
+sweep_key = length(ARGS) >= 1 ? ARGS[1] : "Calib_EEDB_Grid_CFM56_7B_RQL_V1" # or Calib_EEDB_Grid_CFM56_5B_RQL_V1
 dir = joinpath(__TASOPTroot__, "../example/ModelSaved/$(sweep_key)")
 readall(prefix) = begin
     fs = filter(f -> startswith(basename(f), prefix) && endswith(f, ".csv"), readdir(dir; join = true))
