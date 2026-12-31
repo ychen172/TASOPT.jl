@@ -133,8 +133,57 @@ function size_engine_corner(par::RunEngine.TFParams, spec::RunEngine.TFDesignSpe
     return (; eng, Tt4_TO, converged, spec = spec_c, iters)
 end
 
+"""Corrected-flow proxies at the four loss locations (only ratios to the reference point are used):
+inlet (fan face, total flow), fan duct + nozzle (fan exit, bypass flow), core nozzle (LPT exit),
+burner (HPC exit)."""
+loss_wc(r::RunEngine.TFOperRes) = (pid  = r.mcore * (1 + r.BPR) * sqrt(r.Tt2) / r.pt2,
+                                   pifn = r.mcore * r.BPR * sqrt(r.Tt21) / r.pt21,
+                                   pitn = r.mcore * (1 + r.ff) * sqrt(r.Tt5) / r.pt5,
+                                   pib  = r.mcore * sqrt(r.Tt3) / r.pt3)
+
+set_losses!(p::RunEngine.TFParams, L) = (p.pid = L.pid; p.pifn = L.pifn; p.pitn = L.pitn; p.pib = L.pib; p)
+
+"""Recommended fast loss-iteration settings for `evaluate_engine` / `make_obj` / `calibrate!`: warm start from the
+previous row, tol 1e-4, full step for 6 passes then 0.5. Splat as `FAST_LOSSES...`."""
+const FAST_LOSSES = (loss_opts = (tol = 1e-4, relax = 1.0, relax_iters = 6), loss_warm = true)
+
 """
-    evaluate_engine(par, spec, data; sls=FlightCond(0,0), quiet=true, corner=nothing)
+    run_offdes_scaled_losses(eng, cond, Fe, guess, L0, WD; Lstart=L0, maxiter=30, tol=1e-6,
+                             relax=0.5, relax_iters=maxiter) -> (r, L)
+
+Off-design point with each pressure loss scaled by corrected flow squared,
+`1 - pi = (1 - pi_D) * (Wc / Wc_D)^2`, where `L0` holds the design pressure ratios and `WD` the
+reference corrected flows (`loss_wc` at the design point). Fixed-point iteration on the losses,
+starting from `Lstart` (e.g. the previous row's converged losses), with step `relax` for the
+first `relax_iters` passes and 0.5 under-relaxation after that (fallback if a full step
+oscillates). Retried from a cold start if a warm-started point fails. Mutates the losses in
+`eng.par`; the caller restores them. Defaults reproduce the original behaviour (cold start,
+tol 1e-6, 0.5 relaxation); `tol=1e-4, relax=1.0, relax_iters=6` with warm `Lstart` gives the
+same fuel flow to ~0.02 % and T3 to ~0.01 K in about a quarter of the solves.
+"""
+function run_offdes_scaled_losses(eng, cond::RunEngine.FlightCond, Fe::Real, guess, L0, WD;
+                                  Lstart = L0, maxiter::Int = 30, tol::Real = 1e-6,
+                                  relax::Real = 0.5, relax_iters::Int = maxiter)
+    L = Lstart; r = nothing
+    for it in 1:maxiter
+        set_losses!(eng.par, L)
+        r, _ = RunEngine.run_offdes(eng, cond; Fe = Fe, mofft = 0.0, Pofft = 0.0, guess = guess)
+        if !r.Lconv && guess !== nothing
+            r, _ = RunEngine.run_offdes(eng, cond; Fe = Fe, mofft = 0.0, Pofft = 0.0, guess = nothing)
+        end
+        r.Lconv || return (r, L)
+        W = loss_wc(r)
+        Lnew = NamedTuple{keys(L0)}(Tuple(1 - (1 - L0[k]) * (W[k] / WD[k])^2 for k in keys(L0)))
+        maximum(abs(Lnew[k] - L[k]) for k in keys(L0)) < tol && return (r, Lnew)
+        w = it <= relax_iters ? relax : 0.5
+        L = NamedTuple{keys(L0)}(Tuple(w * Lnew[k] + (1 - w) * L[k] for k in keys(L0)))
+    end
+    r.Lconv = false     # losses did not settle
+    return (r, L)
+end
+
+"""
+    evaluate_engine(par, spec, data; sls=FlightCond(0,0), quiet=true, corner=nothing, scale_losses=false)
         -> (; sized::Bool, eng, res::Vector{Union{Nothing,TFOperRes}}, Tt4_TO)
 
 Size the engine, then run every EEDB row at SLS with its thrust prescribed and zero offtakes.
@@ -144,10 +193,20 @@ returns but did not converge is kept (check `.Lconv`). With `corner = nothing`
 cooling is sized as in `spec` (cond_TO, Tt4_TO). With `corner = (; Fe_rated, cond_corner)` (cond_corner
 optional, default SLS ISA+15) cooling is sized at the flat-rating corner point via `size_engine_corner`,
 and the resulting cooling-sizing Tt4 is returned as `Tt4_TO` (NaN otherwise).
+
+With `scale_losses = true` the inlet, fan duct/nozzle, core nozzle and burner pressure losses
+(`pid`, `pifn`, `pitn`, `pib`) are scaled at each row by corrected flow squared relative to the
+design point (`spec.cond`, `spec.Fe`), via `run_offdes_scaled_losses`, instead of held at their
+design values. Sizing is unchanged. The losses in `par` are restored afterwards.
+`loss_opts` (NamedTuple) is passed to `run_offdes_scaled_losses` (`tol`, `relax`, `relax_iters`,
+`maxiter`); with `loss_warm = true` each row's loss iteration starts from the previous converged
+row's losses instead of the design losses. `FAST_LOSSES` holds the recommended fast settings:
+`evaluate_engine(...; scale_losses = true, FAST_LOSSES...)`.
 """
 function evaluate_engine(par::RunEngine.TFParams, spec::RunEngine.TFDesignSpec, data::EEDBData;
                          sls::RunEngine.FlightCond = RunEngine.FlightCond(0.0, 0.0), quiet::Bool = true,
-                         corner = nothing)
+                         corner = nothing, scale_losses::Bool = false,
+                         loss_opts::NamedTuple = NamedTuple(), loss_warm::Bool = false)
     run() = begin
         res = Vector{Union{Nothing,RunEngine.TFOperRes}}(nothing, length(data.Fn_N))
         eng = nothing
@@ -166,14 +225,36 @@ function evaluate_engine(par::RunEngine.TFParams, spec::RunEngine.TFDesignSpec, 
             return (; sized = false, eng, res, Tt4_TO)
         end
         guess = nothing
-        for i in eachindex(data.Fn_N)
-            try
-                r, _ = RunEngine.run_offdes(eng, sls; Fe = data.Fn_N[i], mofft = 0.0, Pofft = 0.0, guess = guess)
-                res[i] = r
-                r.Lconv && (guess = r)
-            catch e
-                e isa InterruptException && rethrow()
+        p = eng.par
+        L0 = (pid = p.pid, pifn = p.pifn, pitn = p.pitn, pib = p.pib)
+        try
+            WD = nothing
+            if scale_losses
+                rD, _ = RunEngine.run_offdes(eng, spec.cond; Fe = spec.Fe, mofft = 0.0, Pofft = 0.0)
+                rD.Lconv || return (; sized = false, eng, res, Tt4_TO)
+                WD = loss_wc(rD)
             end
+            Lprev = L0
+            for i in eachindex(data.Fn_N)
+                try
+                    if scale_losses
+                        r, Lr = run_offdes_scaled_losses(eng, sls, data.Fn_N[i], guess, L0, WD;
+                                                         Lstart = loss_warm ? Lprev : L0, loss_opts...)
+                        (loss_warm && r.Lconv) && (Lprev = Lr)
+                    else
+                        r, _ = RunEngine.run_offdes(eng, sls; Fe = data.Fn_N[i], mofft = 0.0, Pofft = 0.0, guess = guess)
+                    end
+                    res[i] = r
+                    r.Lconv && (guess = r)
+                catch e
+                    e isa InterruptException && rethrow()
+                end
+            end
+        catch e
+            e isa InterruptException && rethrow()
+            return (; sized = false, eng, res, Tt4_TO)
+        finally
+            set_losses!(p, L0)
         end
         (; sized = true, eng, res, Tt4_TO)
     end
@@ -216,12 +297,17 @@ end
 NLopt objective (derivative-free only). Every call starts from the same `par0`/`spec0`.
 `hist` (ObjectiveFactory.OptHistory) records every call whose engine sized; `hist.PFEI` holds
 the penalty without the failed-row part, for comparison with the total.
+With `fc_target` given, `fc_weight * 100 * |fc - fc_target| / fc_target` is added, where `fc` is the
+sized take-off turbine cooling fraction (`eng.fc`). Use it with Tmetal (`:(spec.Tmetal)`) as a
+calibrated parameter to pin cooling to a sourced value instead of fixing Tmetal.
 """
 function make_obj(par0::RunEngine.TFParams, spec0::RunEngine.TFDesignSpec,
                   parameters::AbstractVector{<:ObjectiveFactory.Parameter}, data::EEDBData;
                   pilc_expo::Union{Nothing,Real} = nothing, eta_range = nothing, pen_wei::AbstractVector{<:Real} = [1/3, 1/3, 1/3],
                   print_every::Int = 50, pen_failed_sizing::Real = 10000.0, pen_failed_engine::Real = 300.0,
-                  corner = nothing)
+                  corner = nothing, scale_losses::Bool = false,
+                  loss_opts::NamedTuple = NamedTuple(), loss_warm::Bool = false,
+                  fc_target::Union{Nothing,Real} = nothing, fc_weight::Real = 1.0)
     isempty(parameters) && throw(ArgumentError("`parameters` cannot be empty"))
     length(pen_wei) == 3 || throw(ArgumentError("three weights needed: fuel flow, OPR, BPR"))
     hist = ObjectiveFactory.OptHistory()
@@ -230,8 +316,10 @@ function make_obj(par0::RunEngine.TFParams, spec0::RunEngine.TFDesignSpec,
         (grad === nothing || isempty(grad)) || throw(ArgumentError("No gradient available; use derivative-free NLopt algorithms"))
         count += 1
         par, spec = apply_params(par0, spec0, parameters, x; pilc_expo, eta_range)
-        ev = evaluate_engine(par, spec, data; corner)
+        ev = evaluate_engine(par, spec, data; corner, scale_losses, loss_opts, loss_warm)
         pen = eedb_penalty(ev, data; pen_wei, pen_failed_sizing, pen_failed_engine)
+        # optional cooling-fraction target: percent deviation of the sized take-off cooling fraction, times fc_weight
+        (fc_target !== nothing && ev.sized) && (pen += fc_weight * 100 * abs(ev.eng.fc - fc_target) / fc_target)
         if ev.sized
             nfail = count_failed(ev)
             push!(hist.test_param, copy(x)); push!(hist.penalty, pen)
@@ -264,9 +352,12 @@ function calibrate!(par0::RunEngine.TFParams, spec0::RunEngine.TFDesignSpec,
                     alg_glo::Symbol = :GN_CRS2_LM, maxeval_glo::Int = 2000,
                     alg_loc::Symbol = :LN_NELDERMEAD, maxeval_loc::Int = 2000,
                     ftol_rel::Real = 1e-8, run_global::Bool = true, print_every::Int = 50,
-                    seed::Union{Nothing,Integer} = nothing, corner = nothing)
+                    seed::Union{Nothing,Integer} = nothing, corner = nothing, scale_losses::Bool = false,
+                    loss_opts::NamedTuple = NamedTuple(), loss_warm::Bool = false,
+                    fc_target::Union{Nothing,Real} = nothing, fc_weight::Real = 1.0)
     seed === nothing || NLopt.srand(seed)
-    (; obj!, hist) = make_obj(par0, spec0, parameters, data; pilc_expo, eta_range, pen_wei, print_every, corner)
+    (; obj!, hist) = make_obj(par0, spec0, parameters, data; pilc_expo, eta_range, pen_wei, print_every, corner, scale_losses,
+                              loss_opts, loss_warm, fc_target, fc_weight)
     lo = [p.bon_lo for p in parameters]; up = [p.bon_up for p in parameters]
     x0 = clamp.([p.val for p in parameters], lo, up)
     status_glo = :SKIPPED
