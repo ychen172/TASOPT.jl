@@ -16,6 +16,9 @@ Two warm-start modes:
                                 previous generation `prev_save_key` (even index -> one lower, odd -> one higher).
                                 If that neighbour has no saved model (failed), it falls back to the nearest range
                                 (either direction) that does, same as resolve_warm_start_idx in the OAG Rerun script.
+      flag_self_start = true (with flag_single_seed = false): each range instead restarts from ITS OWN model of
+                                `prev_save_key` (fresh local search from the best design so far); falls back to the
+                                adjacent-range rule above if that range has no saved model.
 Run by: sbatch ../../julia-jobArr-orcd.sh  (julia xxx.jl task_id num_tasks)
 """
 
@@ -32,6 +35,7 @@ const success_statuses = ObjectiveFactory.success_statuses
 #### Warm start and save setup
 save_dir = joinpath(__TASOPTroot__,"../example/ModelSaved/")
 flag_single_seed = true # true: all ranges start from seed_path (generation 1). false: cross warm-start from prev_save_key
+flag_self_start = false # Only when flag_single_seed = false. true: each range restarts from its own prev_save_key model (adjacent-range fallback if missing)
 seed_path = joinpath(__TASOPTroot__,"../example/ModelSaved/Opti_Jet_NoACT_OAG_Ml_6Se_TyC_24Bf_TailCorr_V4_210.jld2") #210-seat Jet OAG TailCorr_V4 model (Lvl3, M0.78, vtail fix); copy of the UsedbyThesis/.../After_Correct_Bug_For_Vtail_Anchoring one
 prev_save_key = "Opti_Jet_NoACT_R1Sz_Max8_210S_M078_V1" # Only used when flag_single_seed = false
 this_save_key = "Opti_Jet_NoACT_R1Sz_Max8_210S_M078_V1" # Bump by hand each generation
@@ -172,8 +176,8 @@ for i in task_id:num_tasks:length(ranges_opti_nmi)
         src_label = "seed"
     else #Cross warm-start from an adjacent (or nearest available) range of the previous generation
         prev_file(idx) = joinpath(prev_save_dir_actual, "$(prev_save_key)_$(round(Int,ranges_opti_nmi[idx])).jld2")
-        src_idx = resolve_warm_start_idx(i, length(ranges_opti_nmi), idx -> isfile(prev_file(idx)))
-        src_label = string(round(Int,ranges_opti_nmi[src_idx]))
+        src_idx = (flag_self_start && isfile(prev_file(i))) ? i : resolve_warm_start_idx(i, length(ranges_opti_nmi), idx -> isfile(prev_file(idx)))
+        src_label = string(round(Int,ranges_opti_nmi[src_idx])) * (src_idx == i ? "_self" : "")
         println("Range $(ran_i) nmi: warm-starting from $(src_label) nmi of $(prev_save_key)")
         ac = quickload_aircraft(prev_file(src_idx))
     end
