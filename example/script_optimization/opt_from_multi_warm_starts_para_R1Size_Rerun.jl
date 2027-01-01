@@ -19,6 +19,9 @@ Two warm-start modes:
       flag_self_start = true (with flag_single_seed = false): each range instead restarts from ITS OWN model of
                                 `prev_save_key` (fresh local search from the best design so far); falls back to the
                                 adjacent-range rule above if that range has no saved model.
+      flag_flip_parity = true: flips the adjacent-range direction (even -> one higher, odd -> one lower). With the
+                                default the ranges form fixed pairs {1,2},{3,4},... that only ever warm-start from each
+                                other; alternating this flag between generations lets designs propagate across pairs.
 Run by: sbatch ../../julia-jobArr-orcd.sh  (julia xxx.jl task_id num_tasks)
 """
 
@@ -36,6 +39,7 @@ const success_statuses = ObjectiveFactory.success_statuses
 save_dir = joinpath(__TASOPTroot__,"../example/ModelSaved/")
 flag_single_seed = true # true: all ranges start from seed_path (generation 1). false: cross warm-start from prev_save_key
 flag_self_start = false # Only when flag_single_seed = false. true: each range restarts from its own prev_save_key model (adjacent-range fallback if missing)
+flag_flip_parity = false # Only for adjacent-range warm starts. true: even index -> one higher, odd -> one lower (alternate between generations)
 seed_path = joinpath(__TASOPTroot__,"../example/ModelSaved/Opti_Jet_NoACT_OAG_Ml_6Se_TyC_24Bf_TailCorr_V4_210.jld2") #210-seat Jet OAG TailCorr_V4 model (Lvl3, M0.78, vtail fix); copy of the UsedbyThesis/.../After_Correct_Bug_For_Vtail_Anchoring one
 prev_save_key = "Opti_Jet_NoACT_R1Sz_Max8_210S_M078_V1" # Only used when flag_single_seed = false
 this_save_key = "Opti_Jet_NoACT_R1Sz_Max8_210S_M078_V1" # Bump by hand each generation
@@ -53,7 +57,7 @@ num_seats_per_row = 6
 num_pax = 210 #Single-class exit limit of the 737MAX8
 wei_per_pass_N = 956.36773 #Weight per passenger [N]
 # Fuel (Eth: 32 / 789.0 / 918187.9, Jet: 24 / 817.0 / 358694.0)
-idx_fuel = 24
+idx_fuel = 26 #Eth: 32, Jet: 26 (3-comp surrogate, same as Pycaso; 24 = legacy C14H30) #Assume off-design use the same fuel
 rho_fuel_kgm3 = 817.0 #[kg/m3]
 hvap_fuel_Jkg = 358694.0 #[J/kg]
 # Fixed LPC/HPC stage counts for the pressure ratio coupling
@@ -145,8 +149,8 @@ mkpath(save_dir_actual)
 #### Resolve which range index to warm-start range index `i` from (generations 2+): adjacent range first
 # (even i -> lower, odd i -> upper), never itself; if missing, the nearest range by index distance that has a
 # saved model in the previous generation. Errors only if nothing in the previous generation converged.
-function resolve_warm_start_idx(i::Int, n::Int, has_result::Function)
-    prefer_lower = iseven(i)
+function resolve_warm_start_idx(i::Int, n::Int, has_result::Function; flip::Bool=false)
+    prefer_lower = xor(iseven(i), flip)
     for d in 1:(n-1)
         order = prefer_lower ? (i-d, i+d) : (i+d, i-d)
         for cand in order
@@ -176,7 +180,7 @@ for i in task_id:num_tasks:length(ranges_opti_nmi)
         src_label = "seed"
     else #Cross warm-start from an adjacent (or nearest available) range of the previous generation
         prev_file(idx) = joinpath(prev_save_dir_actual, "$(prev_save_key)_$(round(Int,ranges_opti_nmi[idx])).jld2")
-        src_idx = (flag_self_start && isfile(prev_file(i))) ? i : resolve_warm_start_idx(i, length(ranges_opti_nmi), idx -> isfile(prev_file(idx)))
+        src_idx = (flag_self_start && isfile(prev_file(i))) ? i : resolve_warm_start_idx(i, length(ranges_opti_nmi), idx -> isfile(prev_file(idx)); flip=flag_flip_parity)
         src_label = string(round(Int,ranges_opti_nmi[src_idx])) * (src_idx == i ? "_self" : "")
         println("Range $(ran_i) nmi: warm-starting from $(src_label) nmi of $(prev_save_key)")
         ac = quickload_aircraft(prev_file(src_idx))

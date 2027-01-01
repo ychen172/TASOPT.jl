@@ -235,6 +235,14 @@ elseif compare_strings(fueltype, "JET-FUEL-25")
     parg[igrhofuel2nd] = readfuel("fuel_density")
     parg[ighvap2nd] = readfuel("fuel_enthalpy_vaporization")
     ifuel = 25
+elseif compare_strings(fueltype, "JET-A-3C") #Jet-A 3-component surrogate (same as Pycaso CRN), gas index 26
+    pare[ieTft, :, :] .= readfuel("fuel_temp") #Temperature of fuel in fuel tank
+    pare[ieTfuel, :, :] .= readfuel("fuel_temp") #Initialize fuel temperature as temperature in tank
+    pare[iePhases2ndFuel, :, :] .= false
+    parg[igrhofuel] = readfuel("fuel_density")
+    parg[igrhofuel2nd] = readfuel("fuel_density")
+    parg[ighvap2nd] = readfuel("fuel_enthalpy_vaporization")
+    ifuel = 26
 elseif compare_strings(fueltype, "LH2") 
     ifuel = 40
 elseif compare_strings(fueltype, "CH4")

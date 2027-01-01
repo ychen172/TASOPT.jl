@@ -56,6 +56,8 @@ function gasfun(igas, t)
         s, h, cp, r = gas_H2(t)
     elseif (igas == 25)
         s, h, cp, r = gas_JetFuel(t)
+    elseif (igas == 26)
+        s, h, cp, r = gas_JetFuel3C(t)
     elseif (igas == 32)
         s, h, cp, r = gas_C2H5OH(t)
     elseif (igas == 322431)
@@ -134,6 +136,9 @@ function gaschem(igas)
     elseif (igas == 25)  #   Jet Fuel
         buf[kc] = 16
         buf[kh] = 31
+    elseif (igas == 26)  #   Jet Fuel, 3-component surrogate (H/C = 1.911 -> C34H65, 0.02 % error)
+        buf[kc] = 34
+        buf[kh] = 65
     elseif (igas == 32)  #   C2H5OH
         buf[kc] = 2
         buf[kh] = 6
@@ -246,6 +251,12 @@ function gas_JetFuel(t1, t, tl, cp, cpt, h, s)
     get_thermo(r, hform, t1, t, tl, cp, cpt, h, s)
 end # gas_JetFuel
 
+function gas_JetFuel3C(t1, t, tl, cp, cpt, h, s)
+    r = 62.926720837870555
+    hform = -1243891.5826747578
+    get_thermo(r, hform, t1, t, tl, cp, cpt, h, s)
+end # gas_JetFuel3C
+
 function gas_C2H5OHJetA31Blend(t1, t, tl, cp, cpt, h, s)
     r = 106.73789310438235
     hform = -2955875.301364105
@@ -294,6 +305,7 @@ end
 @define_gas_method gas_H2 H2
 @define_gas_method gas_C2H5OH C2H5OH
 @define_gas_method gas_JetFuel JetFuel
+@define_gas_method gas_JetFuel3C JetFuel3C
 @define_gas_method gas_C2H5OHJetA31Blend C2H5OHJetA31Blend
 @define_gas_method gas_C2H5OHJetA29Blend C2H5OHJetA29Blend
 @define_gas_method gas_C2H5OHJetA71Blend C2H5OHJetA71Blend

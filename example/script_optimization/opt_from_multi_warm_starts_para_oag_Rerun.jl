@@ -61,7 +61,7 @@ num_seats_per_row = 6
 wei_per_pass_N = 956.36773 #Weight per passenger [N] (Assume a constant APU, seat, and added weight fractions)
 pass_load_frac_off = 0.825 #Load factor of passengers
 pass_load_frac_tail = 0.850 #The farthest mission payload fraction overwrite
-idx_fuel = 24 #Eth: 32, Jet: 24 #Assume off-design use the same fuel
+idx_fuel = 26 #Eth: 32, Jet: 26 (3-comp surrogate, same as Pycaso; 24 = legacy C14H30) #Assume off-design use the same fuel
 rho_fuel_kgm3 = 817.0 #Eth: 789.0, Jet: 817.0 #kg/m3
 hvap_fuel_Jkg = 358694.0 #Eth: 918187.9, Jet: 358694.0 #J/kg
 objVar_des=ObjectiveVariable(:(parm[imWfuel,1]))
