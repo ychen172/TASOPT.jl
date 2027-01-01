@@ -32,6 +32,18 @@
          ~33 s per point (cluster). Sets: a round is split into cld(N, SET_SIZE) interleaved sets (set s = new
          points s:nsets:N), fixed by the round only (not the task count): R0-R3 1 set, R4 4, R5 24. With
          SET_SIZE = 10000 and 60 tasks a set is ~167 points/task, ~1.5 h (fits a 2 h request).
+
+         VALID ROUND / SET COMBINATIONS (SET outside the range stops with an error; SET defaults to 1):
+           ROUND  new points  sets   valid SET   points/set   per task at 60 tasks (~33 s/pt)
+             0          27      1    1                27      1 pt,    < 1 min
+             1          98      1    1                98      2 pts,   ~ 1 min
+             2         604      1    1               604      11 pts,  ~ 6 min
+             3        4184      1    1              4184      70 pts,  ~ 40 min
+             4       31024      4    1..4           7756      130 pts, ~ 1.2 h
+             5      238688     24    1..24         ~9945      166 pts, ~ 1.5 h
+         Rounds and sets are disjoint point sets writing their own files: any of them can run in any order or
+         at the same time (e.g. R0-R3 together). The PCA of rounds 0..R is unbiased only once ALL sets of
+         rounds 0..R are complete (check the "N of M grid points done" line of the PCA output).
   Task k runs the set's points k:num_tasks:n, appends after EACH point. Points already in ANY summary file
   in out_dir are skipped, so re-submitting (even with a different task count) resumes.
   Files are never reused: every launch claims NEW files summary/points_R{r}_S{s}_task{k}_run{n}.csv (n = first
