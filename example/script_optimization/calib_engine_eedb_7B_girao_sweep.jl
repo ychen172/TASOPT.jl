@@ -8,7 +8,8 @@
                         HPC PR = (P3/Pamb)/pid / LPC PR with P3 = PS3/0.97 (Girão measured PS3/P2 = 29.0847 at his
                         P2 = 100.312 kPa; Ps3/P3 = 0.97 is Kurzke's CFM56-3 assumption, Girão's model implies 0.9735)
   Fixed               : pid .997, pib .95, pifn .9787, pitn .99, etab .9995, epsh = epsl = .01, no offtakes,
-                        EEDB Wf x 43.1/42.083 (LHV), off-design losses scaled with Wc^2
+                        fuel 26 (3-comp Jet-A surrogate, same as aircraft + Pycaso), EEDB Wf x 43.1/LHV_TASOPT
+                        (equal fuel energy; LHV_TASOPT = fuelLHV(26) - hvap = 43.23 MJ/kg), off-design losses scaled with Wc^2
   Cooling sizing      : flat-rating corner (121.4 kN, SLS ISA+15); if the design-point Tt4 (125.73 kN ISA)
                         is hotter, cooling is sized there instead
   Calibrated (5)      : BPR, Tt4, eta_pol LPC, eta_pol HPC, eta_pol fan (wide bounds; map-peak etas capped at 0.95)
@@ -26,11 +27,17 @@
                         calibrated etas not at bound, fit threshold.
 
   Usage: julia calib_engine_eedb_7B_girao_sweep.jl task_id num_tasks [round] [out_dir] [seed_offset]
-         round may instead come from env ROUND (the SLURM wrapper passes only task_id num_tasks):
-           ROUND=2 sbatch -a 1-40 --time=03:00:00 julia-jobArr-orcd-notf.sh <this script>
-         ~45 s per point (laptop): R0 27, R1 98, R2 604 (~8 CPU-h), R3 4184 (~52 CPU-h).
-  Task k runs the round's new points k:num_tasks:N, appends after EACH point. Points already in ANY
-  summary file in out_dir are skipped, so re-submitting (even with a different task count) resumes.
+         round/set may instead come from env ROUND / SET (the SLURM wrapper passes only task_id num_tasks):
+           ROUND=4 SET=2 sbatch --array=1-60 --time=02:00:00 --mem=3G julia-jobArr-orcd-notf.sh <this script>
+         ~33 s per point (cluster). Sets: a round is split into cld(N, SET_SIZE) interleaved sets (set s = new
+         points s:nsets:N), fixed by the round only (not the task count): R0-R3 1 set, R4 4, R5 24. With
+         SET_SIZE = 10000 and 60 tasks a set is ~167 points/task, ~1.5 h (fits a 2 h request).
+  Task k runs the set's points k:num_tasks:n, appends after EACH point. Points already in ANY summary file
+  in out_dir are skipped, so re-submitting (even with a different task count) resumes.
+  Files are never reused: every launch claims NEW files summary/points_R{r}_S{s}_task{k}_run{n}.csv (n = first
+  free number, claimed by exclusive create), so a set run twice, or a relaunch, cannot overwrite or append to
+  earlier output. A job killed mid-write leaves a partial last line in its own file; readers ignore it (the
+  point is then recomputed by the next launch). Duplicates (same point in two runs) are dropped by the PCA.
 ==========================================================================================#
 using TASOPT, NLopt, Printf, CSV, DataFrames, Logging
 include(__TASOPTindices__)
@@ -67,13 +74,23 @@ function round_points(R)
     end
     return pts
 end
-grid = round_points(round_)
-my_pts = grid[task_id:num_tasks:length(grid)]
-println("Round $(round_) ($(2^(round_+1)+1)/axis): task $(task_id)/$(num_tasks) runs $(length(my_pts)) of $(length(grid)) new points -> $(save_dir)")
+const SET_SIZE = 10_000                                # max points per set (see header)
+set_     = parse(Int, get(ENV, "SET", "1"))
+grid     = round_points(round_)
+nsets    = cld(length(grid), SET_SIZE)
+1 <= set_ <= nsets || error("round $(round_) has $(nsets) set(s); SET=$(set_) is out of range")
+set_pts  = grid[set_:nsets:length(grid)]
+my_pts   = set_pts[task_id:num_tasks:length(set_pts)]
+println("Round $(round_) ($(2^(round_+1)+1)/axis), set $(set_) of $(nsets): task $(task_id)/$(num_tasks) runs $(length(my_pts)) of ",
+        "$(length(set_pts)) set points ($(length(grid)) new in round) -> $(save_dir)")
+@printf("  estimate: %.1f h for this task at ~33 s/point (upper bound; already-done points are skipped)\n", length(my_pts) * 33 / 3600)
 
 #### Data
 dall = C.load_eedb_csv(joinpath(__TASOPTroot__, "../example/ModelSaved/CFM56_7B_RQL.csv"))
-dall.Wf_kgs .*= 43.1 / 42.083                         # equal fuel energy: real Jet-A vs TASOPT Jet-A
+const IFUEL = 26                                      # 3-comp Jet-A surrogate (same as the aircraft and the Pycaso CRN)
+const HVAP  = 358694.0                                # J/kg, Jet-A enthalpy of vaporization (set on the engine below too)
+const LHV_TASOPT = TASOPT.engine.fuelLHV(IFUEL) - HVAP  # heat the burner actually releases per kg of liquid fuel (NOT r.hfuel)
+dall.Wf_kgs .*= 43.1e6 / LHV_TASOPT                   # equal fuel energy: real Jet-A (43.1 MJ/kg) vs TASOPT fuel
 Frated = maximum(dall.Fn_N)                           # 121.4 kN (EEDB 7B27)
 keep = findall(dall.Fn_N .>= 0.15 * Frated)           # idle held out
 sub(d, k) = C.EEDBData(d.Fn_N[k], d.Wf_kgs[k], d.OPR[k], d.BPR[k], d.EINOx[k], d.EICO[k], d.EIUHC[k])
@@ -90,6 +107,7 @@ jld_i === nothing && error("reference aircraft $(jld_name) not found in: " * joi
 ac_ref = quickload_aircraft(joinpath(jld_dirs[jld_i], jld_name))
 par_base, spec_ac = engine_inputs_from_ac(ac_ref)
 par_base.mofft = 0.0; par_base.Pofft = 0.0
+par_base.ifuel = IFUEL; par_base.hvap = HVAP
 par_base.pid = 0.997; par_base.pib = 0.95; par_base.pifn = 164.108 / 167.686; par_base.pitn = 146.649 / 148.131
 par_base.etab = 0.9995; par_base.epsh = 0.01; par_base.epsl = 0.01
 const sls = FlightCond(0.0, 0.0)
@@ -143,21 +161,49 @@ function penalty(ev, spec)
     return pen, g
 end
 
-tag   = "R$(round_)_task$(lpad(task_id, 4, '0'))"
-f_sum = joinpath(save_dir, "summary_$(tag).csv")
-f_pts = joinpath(save_dir, "points_$(tag).csv")
+# Partial-line tolerant reader: a job killed mid-write can leave an incomplete last line; ignore it (never edit files).
+function read_complete(f)
+    b = read(f)
+    i = findlast(==(UInt8('\n')), b)
+    i === nothing && return DataFrame()                # empty, or header not even complete
+    df = CSV.read(IOBuffer(b[1:i]), DataFrame)
+    return df
+end
 done = Set{Int}()
 for f in filter(f -> startswith(f, "summary_") && endswith(f, ".csv"), readdir(save_dir))
     try
-        union!(done, CSV.read(joinpath(save_dir, f), DataFrame).sweep_id)
-    catch e                                            # another task may be mid-write: its points are its own anyway
-        f == basename(f_sum) && rethrow()
+        df = read_complete(joinpath(save_dir, f))
+        hasproperty(df, :sweep_id) && union!(done, skipmissing(df.sweep_id))
+    catch e
+        @warn "could not read $(f), its points will be recomputed" exception = e
     end
 end
+todo = filter(s -> !(s.id in done), my_pts)
+println("  $(length(my_pts) - length(todo)) already done, $(length(todo)) to run")
+isempty(todo) && (println("nothing to do"); exit(0))
 
-for s in my_pts
+# claim NEW output files for this launch (exclusive create: never reuse or append to an existing file)
+function claim_files(save_dir, base)
+    F = Base.Filesystem
+    for n in 1:10_000
+        tag = "$(base)_run$(n)"
+        f_sum = joinpath(save_dir, "summary_$(tag).csv"); f_pts = joinpath(save_dir, "points_$(tag).csv")
+        isfile(f_pts) && continue
+        try
+            close(F.open(f_sum, F.JL_O_CREAT | F.JL_O_EXCL | F.JL_O_WRONLY, 0o644))
+        catch
+            continue                                   # taken (possibly by a concurrent launch): try the next number
+        end
+        return tag, f_sum, f_pts
+    end
+    error("could not claim output files for $(base)")
+end
+tag, f_sum, f_pts = claim_files(save_dir, "R$(round_)_S$(set_)_task$(lpad(task_id, 4, '0'))")
+println("  writing ", basename(f_sum), " / ", basename(f_pts))
+hasdata(f) = isfile(f) && filesize(f) > 0               # header is written with the first row
+
+for s in todo
     sid = s.id
-    sid in done && continue
     t0 = time()
     par0 = deepcopy(par_base); par0.epolht = s.ht; par0.epollt = s.lt
     spec0 = TFDesignSpec(cond = sls, Fe = FG, BPR = 5.0, pif = pif_set, pilc = pilc_set, pihc = pihc_set, Tt4 = 1700.0,
@@ -212,7 +258,7 @@ for s in my_pts
         pts = select(ta, :Fn_kN, :conv, :Wf_ref, :Wf_mod, :Wf_err_pct, :OPR_err_pct, :BPR_err_pct,
                      :Tt4_K, :Tt3_K, :pt3_kPa, :mcore_kgs, :mburner_kgs, :FAR_burner)
         insertcols!(pts, 1, :sweep_id => sid, :row => 1:nrow(pts), :fitted => [i in keep for i in 1:nrow(pts)])
-        CSV.write(f_pts, pts; append = isfile(f_pts))
+        CSV.write(f_pts, pts; append = hasdata(f_pts))
     catch e
         e isa InterruptException && rethrow()
         merge!(row, Dict("status" => "error: " * first(sprint(showerror, e), 200), "time_s" => time() - t0))
@@ -222,7 +268,7 @@ for s in my_pts
             "G_Wc", "G_T3", "G_T25", "G_P13r", "G_P25r", "G_Wf", "G_OPR",
             "Wf_err_mean_abs", "Wf_err_max_abs", "OPR_err_mean_abs", "BPR_err_mean_abs", "idle_Wf_err_mean", "idle_failed",
             "flag_fc_ok", "flag_eta_at_bound", "flag_lt_ge_ht", "n_evals", "time_s"]
-    CSV.write(f_sum, DataFrame([c => [get(row, c, missing)] for c in cols]); append = isfile(f_sum))
+    CSV.write(f_sum, DataFrame([c => [get(row, c, missing)] for c in cols]); append = hasdata(f_sum))
     @printf("pt %6d  HPT %.2f LPT %.2f Tm %4.0f -> %s pen %s fc %s epolf %s lc %s hc %s BPR %s Tt4 %s (%.0f s)\n",
             sid, s.ht, s.lt, s.Tmetal, row["status"], string(round(get(row, "penalty", NaN), digits = 3)),
             string(round(get(row, "fc", NaN), digits = 3)), string(round(get(row, "epolf", NaN), digits = 4)),
